@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+.ipynb_checkpoints/
+
+# Everything the code writes goes to output/. A result is published only by copying it to
+# results/ and committing it on purpose (see README.md).
+output/
+logs/
+*.log
+
+# Local settings, such as MARKET_DATA_DIR
+.env

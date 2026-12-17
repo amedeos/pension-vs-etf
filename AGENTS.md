@@ -1,0 +1,63 @@
+# AGENTS.md
+
+Guidance for AI coding agents, and for people, working in this repository.
+`CLAUDE.md` is a symbolic link to this file: edit `AGENTS.md` only.
+
+## Purpose
+
+This repository compares an Italian negotiated pension fund, Fon.Te. comparto Dinamico, with
+ETF savings plans on MSCI World and MSCI ACWI, for a saver resident in Italy. It rebuilds the
+fund's benchmarks, builds a daily series of the comparto and simulates the accumulation of
+5,300 euros a year from 2000, with the Italian taxes on both sides. The code is public; the
+data come from the private archive `market-historical-data`, read locally. `README.md` explains
+the questions, the data, the publishing rules and the plan.
+
+## Commands
+
+```sh
+uv sync                                   # install the environment
+uv run pytest                             # offline tests
+uv run ruff check .                       # lint (line length 100)
+uv run pension-vs-etf check               # is every configured series in the archive?
+uv run pension-vs-etf --data-dir <archive>/data check
+```
+
+## Code map
+
+- `src/pension_vs_etf/archive.py`: finds the archive (`--data-dir`, `MARKET_DATA_DIR`, or
+  `../market-historical-data/data`), reads `date,level` files into pandas Series and checks the
+  configured series.
+- `src/pension_vs_etf/cli.py`: the `pension-vs-etf` command, one sub-command per task.
+- `config/series.csv`: hand-maintained list of the series the models use, with their path in
+  the archive, their source and their use (`open` or `personal`).
+- `results/`: published results, each committed on purpose. `output/`: everything the code
+  writes, ignored by git.
+
+## Rules
+
+1. **Language.** Every text in the repository is written in clear English at B2/C1 level:
+   code, comments, docstrings, messages, documentation and commit messages.
+2. **Public code, private data.** This repository is public. Never commit data files, never
+   copy files from the archive, and never commit anything from which index levels, returns or
+   quota values could be rebuilt: daily or monthly series, tables of yearly returns of an index
+   or a fund, the anchored daily series of a comparto. The code writes to `output/` only. A
+   result goes to `results/` only when the user asks for that file, after checking the terms of
+   its sources in `README.md`. The quota values of Concreto never leave the archive.
+3. **The archive is read-only.** Never write to `market-historical-data` from here, and never
+   download data in this repository. New data are added to the archive, under its own rules.
+4. **No personal paths.** Never hard-code the location of the archive or any path of the
+   user's machine. Use `--data-dir`, `MARKET_DATA_DIR` or the relative default.
+5. **Tests stay offline** and use invented values only, never values copied from the archive.
+   Run `uv run pytest` and `uv run ruff check .` before declaring a change done.
+6. **Dependencies.** numpy, pandas and matplotlib at run time; pytest and ruff for
+   development. Ask before adding another one.
+7. **Git.** Do not commit or push unless the user asks. Pushing publishes: make sure that
+   rule 2 holds for every file first. Work on a feature branch; `main` only gets pull request
+   merges.
+8. **Commit attribution.** Commits are authored with the git identity configured in the
+   repository. When an AI agent wrote or changed the content, end the commit message with this
+   trailer, without any model name or version:
+
+   ```
+   Co-Authored-By: Claude <noreply@anthropic.com>
+   ```
