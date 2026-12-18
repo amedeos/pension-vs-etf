@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
 
-from pension_vs_etf import archive, bonds
+from pension_vs_etf import archive, bonds, composition, simulation
 
 
 def _archive_root(args: argparse.Namespace) -> Path | None:
@@ -62,6 +63,89 @@ def bond_ladders(args: argparse.Namespace) -> int:
     return 0
 
 
+def _history(args: argparse.Namespace, parameters: simulation.Parameters,
+             root: Path) -> pd.DataFrame:
+    specs = archive.load_specs(args.config)
+    return composition.component_returns(specs, root, parameters.history_start,
+                                         parameters.history_end)
+
+
+def _yearly(returns: pd.DataFrame) -> pd.DataFrame:
+    return (1 + returns).groupby(returns.index.year).prod() - 1
+
+
+def history_command(args: argparse.Namespace) -> int:
+    """Write the monthly history of the composition and print its calendar-year returns."""
+    root = _archive_root(args)
+    if root is None:
+        return 2
+    parameters = simulation.load_parameters(args.parameters)
+    components = _history(args, parameters, root)
+    table = composition.history(components)
+    folder = args.output / "history"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "monthly.csv"
+    components.join(table[["fund", "government"]]).to_csv(path, date_format="%Y-%m")
+    print(f"{len(table)} months, {table.index[0]:%Y-%m} .. {table.index[-1]:%Y-%m} -> {path}")
+    print("\ncalendar-year returns in percent")
+    print((100 * _yearly(table[["fund", "world", "acwi", "inflation"]])).round(2).to_string())
+    growth = (1 + table).prod() ** (12 / len(table)) - 1
+    print("\naverage yearly return: " + ", ".join(
+        f"{column} {100 * growth[column]:.2f}%" for column in ("fund", "world", "acwi",
+                                                               "inflation")))
+    return 0
+
+
+VARIANTS = ("base", "credit-as-government", "fund-ter")
+
+
+def simulate_command(args: argparse.Namespace) -> int:
+    """Run the Monte Carlo simulation, write its tables and charts and print a summary."""
+    root = _archive_root(args)
+    if root is None:
+        return 2
+    parameters = simulation.load_parameters(args.parameters)
+    overrides = {key: value for key, value in (("paths", args.paths),
+                                               ("block_months", args.block),
+                                               ("seed", args.seed)) if value is not None}
+    parameters = simulation.check(replace(parameters, **overrides))
+    if args.variant == "fund-ter":
+        parameters = simulation.with_fund_ter(parameters)
+    credit_as_government = args.variant == "credit-as-government"
+    table = composition.history(_history(args, parameters, root),
+                                credit_as_government=credit_as_government)
+    result = simulation.run(table, parameters,
+                            composition.government_share(credit_as_government),
+                            deterministic=args.deterministic)
+    name = (f"{args.variant}-deterministic" if args.deterministic
+            else f"{args.variant}-block{parameters.block_months}")
+    folder = args.output / "simulation" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    tables = {
+        "flows.csv": simulation.flows_table(result),
+        "percentiles.csv": simulation.percentile_table(result),
+        "fund_ahead.csv": simulation.lead_table(result),
+        "overtaking.csv": simulation.overtaking_table(result),
+    }
+    for file_name, frame in tables.items():
+        frame.to_csv(folder / file_name, index=False)
+    charts = [] if args.no_charts else simulation.write_charts(result, folder)
+    drawn = ("one path at the average returns" if args.deterministic
+             else f"{parameters.paths} paths in blocks of {parameters.block_months} months")
+    print(f"{drawn}, {parameters.years} years, history {table.index[0]:%Y-%m} .. "
+          f"{table.index[-1]:%Y-%m}, variant {args.variant} -> {folder}")
+    print("\nyearly contributions (the fund always receives "
+          f"{parameters.rules.contribution:,.0f})")
+    print(tables["flows.csv"].round(2).to_string(index=False))
+    for measure in simulation.MEASURES:
+        print(f"\nmedians in thousands of euros ({measure}, nominal) and probability that the "
+              "fund is ahead")
+        print(simulation.summary(result, measure).round(3).to_string(index=False))
+    for chart in charts:
+        print(f"chart: {chart}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pension-vs-etf",
@@ -80,6 +164,27 @@ def build_parser() -> argparse.ArgumentParser:
     bonds_parser.add_argument("--output", type=Path, default=Path("output"),
                               help="folder for the results (default: output, ignored by git)")
     bonds_parser.set_defaults(func=bond_ladders)
+    for command, function, text in (
+            ("history", history_command, "monthly history of the fund's composition and of the "
+                                         "ETF indexes, written to OUTPUT/history"),
+            ("simulate", simulate_command, "Monte Carlo simulation of the savings plans, "
+                                           "written to OUTPUT/simulation")):
+        sub = commands.add_parser(command, help=text)
+        sub.add_argument("--output", type=Path, default=Path("output"),
+                         help="folder for the results (default: output, ignored by git)")
+        sub.add_argument("--parameters", type=Path, default=simulation.DEFAULT_PARAMETERS,
+                         help=f"the parameters (default: {simulation.DEFAULT_PARAMETERS})")
+        sub.set_defaults(func=function)
+        if command == "simulate":
+            sub.add_argument("--paths", type=int, help="number of paths")
+            sub.add_argument("--block", type=int, help="months in a bootstrap block")
+            sub.add_argument("--seed", type=int, help="seed of the random generator")
+            sub.add_argument("--variant", choices=VARIANTS, default="base",
+                             help="credit-as-government: government bonds instead of the "
+                                  "credit proxies; fund-ter: the whole TER, no fixed fee")
+            sub.add_argument("--deterministic", action="store_true",
+                             help="one path at the average return of every series, for checks")
+            sub.add_argument("--no-charts", action="store_true", help="skip the PNG charts")
     return parser
 
 

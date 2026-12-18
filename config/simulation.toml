@@ -1,0 +1,44 @@
+# Parameters of `pension-vs-etf simulate`. Amounts in euros, rates as fractions.
+
+[contributions]
+annual = 5300.0               # yearly contribution to the fund, the deductible limit (2026)
+employer_rate = 0.0155        # employer's share of the RAL, paid only into the fund
+social_security_rate = 0.0919 # employee's social security contributions, out of taxable income
+ral = [30000, 40000, 50000, 60000, 80000, 100000, 120000, 150000]
+
+[income_tax]
+# 2026 national brackets: upper limit and rate; above the last limit, top_rate.
+# No regional or municipal surcharges and no tax credits.
+brackets = [[28000, 0.23], [50000, 0.33]]
+top_rate = 0.43
+
+[fund]
+management_cost = 0.0017      # yearly, on the assets (Dinamico 2025: financial management)
+membership_fee = 22.0         # yearly, out of the contributions (2025)
+tax_rate = 0.20               # on the yearly result, symmetric (a loss gives a tax credit)
+government_taxable_share = 0.625  # government bonds: 62.5% of their result, 12.5% in effect
+benefit_tax_max = 0.15        # tax on the benefit, on the deducted contributions
+benefit_tax_min = 0.09
+benefit_tax_step = 0.003      # reduction for every year of membership after benefit_tax_after
+benefit_tax_after = 15
+
+[etf]
+ter_world = 0.0020
+ter_acwi = 0.0020
+stamp_duty = 0.002            # yearly, on the value
+gains_tax = 0.26              # on the gains, when sold
+
+[history]
+start = "2001-01"             # MSCI in local currency starts at the end of 2000
+end = "2026-11"
+
+[simulation]
+years = 30
+paths = 10000
+block_months = 12
+seed = 20261218
+percentiles = [5, 10, 25, 50, 75, 90, 95]
+
+[variants]
+# fund_ter: the whole 2025 TER of the Dinamico on the assets, without the membership fee.
+fund_ter_management_cost = 0.0027
