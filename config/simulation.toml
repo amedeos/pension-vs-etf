@@ -35,6 +35,7 @@ end = "2026-11"
 [simulation]
 years = 30
 paths = 10000
+batch_paths = 10000           # paths per batch; memory per core grows with it
 block_months = 12
 seed = 20261218
 percentiles = [5, 10, 25, 50, 75, 90, 95]

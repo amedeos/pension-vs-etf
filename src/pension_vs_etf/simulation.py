@@ -18,12 +18,24 @@ the benefit (15%, minus 0.3 points for every year of membership after the fiftee
 than the fund is worth. Real values divide by the euro area prices of the same path.
 
 The ETF plans are computed for 1 euro a year and scaled by the contribution of each RAL: their
-value, and their net value, are proportional to it.
+value, their net value and their percentiles are proportional to it.
+
+The paths are drawn in batches, each with its own random stream spawned from the seed, and the
+batches can run on several cores. A result depends on the seed, the number of paths and the batch
+size, never on the number of cores; memory grows with the batch size times the cores, plus the
+year-end values of every path (about 1.7 GB per million paths).
 """
 
 from __future__ import annotations
 
+import math
+import multiprocessing
+import os
+import sys
+import threading
+import time
 import tomllib
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -73,6 +85,7 @@ class Parameters:
     history_end: str = "2026-11"
     years: int = 30
     paths: int = 10_000
+    batch_paths: int = 10_000
     block_months: int = 12
     seed: int = 20261218
     percentiles: tuple[int, ...] = (5, 10, 25, 50, 75, 90, 95)
@@ -81,7 +94,7 @@ class Parameters:
 
 def check(parameters: Parameters) -> Parameters:
     """Refuse settings that cannot give a result."""
-    for name in ("years", "paths", "block_months"):
+    for name in ("years", "paths", "batch_paths", "block_months"):
         if getattr(parameters, name) < 1:
             raise ValueError(f"{name} must be at least 1")
     if not parameters.ral:
@@ -115,6 +128,7 @@ def _parameters(data: dict) -> Parameters:
                 stamp_duty=float(etf["stamp_duty"]), gains_tax=float(etf["gains_tax"])),
         history_start=data["history"]["start"], history_end=data["history"]["end"],
         years=int(simulation["years"]), paths=int(simulation["paths"]),
+        batch_paths=int(simulation.get("batch_paths", Parameters.batch_paths)),
         block_months=int(simulation["block_months"]), seed=int(simulation["seed"]),
         percentiles=tuple(int(p) for p in simulation["percentiles"]),
         fund_ter_management_cost=float(data["variants"]["fund_ter_management_cost"]))
@@ -142,11 +156,12 @@ def block_indices(rows: int, paths: int, months: int, block: int,
     return rows_of_blocks.reshape(paths, blocks * block)[:, :months]
 
 
-def bootstrap(history: pd.DataFrame, paths: int, months: int, block: int,
-              rng: np.random.Generator) -> dict[str, np.ndarray]:
+def bootstrap(history: pd.DataFrame | dict[str, np.ndarray], paths: int, months: int,
+              block: int, rng: np.random.Generator) -> dict[str, np.ndarray]:
     """Every column of the history on the same resampled months."""
-    rows = block_indices(len(history), paths, months, block, rng)
-    return {column: history[column].to_numpy()[rows] for column in history.columns}
+    columns = {name: np.asarray(history[name]) for name in history}
+    rows = block_indices(len(next(iter(columns.values()))), paths, months, block, rng)
+    return {name: values[rows] for name, values in columns.items()}
 
 
 def constant(history: pd.DataFrame, months: int) -> dict[str, np.ndarray]:
@@ -218,7 +233,8 @@ def etf_plan(returns: np.ndarray, ter: float, etf: Etf) -> dict[str, np.ndarray]
 def price_level(inflation: np.ndarray) -> np.ndarray:
     """Year-end price level of every path (1 at the start)."""
     paths, months = inflation.shape
-    return np.cumprod(1 + inflation, axis=1)[:, 11::12][:, : months // 12]
+    # A copy, so that the monthly array behind the view can be freed.
+    return np.cumprod(1 + inflation, axis=1)[:, 11::12][:, : months // 12].copy()
 
 
 @dataclass
@@ -228,6 +244,7 @@ class Result:
     fund: dict[str, np.ndarray]
     etf_per_euro: dict[str, dict[str, np.ndarray]]
     prices: np.ndarray
+    worker_peak_memory: float = 0.0  # bytes, of the largest process that drew a batch
 
     @property
     def years(self) -> np.ndarray:
@@ -237,41 +254,229 @@ class Result:
         return flows.etf * self.etf_per_euro[name][measure]
 
 
-def run(history: pd.DataFrame, parameters: Parameters, government_share: float, *,
-        deterministic: bool = False) -> Result:
-    months = parameters.years * 12
-    if deterministic:
-        paths = constant(history, months)
+# The year-end arrays of a batch: the fund, the ETFs per euro, and the price level.
+KEYS = ("fund_gross", "fund_net", *(f"{name}_{measure}" for name in ETFS for measure in MEASURES),
+        "prices")
+
+
+def _folders(base: Path, path: str) -> list[Path]:
+    """The cgroup folder of `path` under `base`, and every ancestor up to `base`."""
+    folder = base.joinpath(*[part for part in path.split("/") if part])
+    return [folder, *[parent for parent in folder.parents if base in (parent, *parent.parents)]]
+
+
+def _quota(text: str, period: str | None = None) -> float | None:
+    """Cores allowed by a cgroup v2 `cpu.max` ("quota period" or "max period"), or by a cgroup
+    v1 quota and period in microseconds (-1: no quota)."""
+    quota, period = (text.split() if period is None else (text.strip(), period.strip()))
+    if quota in ("max", "-1"):
+        return None
+    return int(quota) / int(period)
+
+
+def cgroup_cpu_limit(cgroup: str, root: Path = Path("/sys/fs/cgroup")) -> float | None:
+    """The tightest CPU quota, in cores, of this process's cgroup and of its ancestors, for
+    cgroup v2 and v1; `cgroup` is the text of /proc/self/cgroup. None without a quota."""
+    limits = []
+    for line in cgroup.splitlines():
+        try:
+            hierarchy, controllers, path = line.split(":", 2)
+        except ValueError:
+            continue
+        if hierarchy == "0" and not controllers:  # cgroup v2
+            candidates = [(folder / "cpu.max", None) for folder in _folders(root, path)]
+        elif "cpu" in controllers.split(","):  # cgroup v1
+            bases = {root / controllers, root / "cpu", root / "cpu,cpuacct"}
+            candidates = [(folder / "cpu.cfs_quota_us", folder / "cpu.cfs_period_us")
+                          for base in bases for folder in _folders(base, path)]
+        else:
+            continue
+        for quota_file, period_file in candidates:
+            try:
+                period = None if period_file is None else period_file.read_text()
+                limit = _quota(quota_file.read_text(), period)
+            except (OSError, ValueError):
+                continue
+            if limit:
+                limits.append(limit)
+    return min(limits) if limits else None
+
+
+def available_cores() -> int:
+    """Cores this process may use: its CPU affinity, capped by a cgroup CPU quota (a
+    container), wherever the quota is set."""
+    try:
+        cores = len(os.sched_getaffinity(0))
+    except AttributeError:
+        cores = os.cpu_count() or 1
+    try:
+        limit = cgroup_cpu_limit(Path("/proc/self/cgroup").read_text())
+    except OSError:
+        limit = None
+    return min(cores, max(1, math.ceil(limit))) if limit else cores
+
+
+def worker_context() -> multiprocessing.context.BaseContext:
+    """How worker processes start: forkserver where it exists (Linux, macOS), spawn elsewhere
+    (Windows). Never fork: forking a process whose numpy threads are running can deadlock."""
+    methods = multiprocessing.get_all_start_methods()
+    return multiprocessing.get_context("forkserver" if "forkserver" in methods else "spawn")
+
+
+def batch_sizes(paths: int, batch: int) -> list[int]:
+    """Paths of every batch: full batches, and the rest in a last smaller one."""
+    sizes = [batch] * (paths // batch)
+    return sizes + [paths % batch] if paths % batch else sizes
+
+
+def plans(sample: dict[str, np.ndarray], parameters: Parameters,
+          government_share: float) -> dict[str, np.ndarray]:
+    """The year-end arrays `KEYS` of some paths."""
+    fund = fund_plan(sample["fund"], sample["government"], parameters.rules.contribution,
+                     parameters.fund, government_share)
+    arrays = {"fund_gross": fund["gross"], "fund_net": fund["net"]}
+    for name in ETFS:
+        etf = etf_plan(sample[name], parameters.etf.ter[name], parameters.etf)
+        arrays.update({f"{name}_{measure}": etf[measure] for measure in MEASURES})
+    arrays["prices"] = price_level(sample["inflation"])
+    return arrays
+
+
+def peak_memory() -> float:
+    """Peak resident memory of this process in bytes, or 0 where it is not available (Windows).
+    Linux reports kilobytes, macOS bytes."""
+    try:
+        import resource
+    except ImportError:
+        return 0.0
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return float(peak) if sys.platform == "darwin" else peak * 1024.0
+
+
+def process_exists(pid: int) -> bool:
+    """Whether a process is alive (POSIX only: signal 0 checks without sending anything)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # alive, but owned by another user
+    return True
+
+
+def watch_main_process(main: int, interval: float = 1.0) -> None:
+    """Worker initializer: end the worker once the main process is gone, for example killed
+    for lack of memory, instead of leaving it alive as an orphan. With forkserver a worker's
+    parent is the fork server, not the main process, so the main process is watched by its
+    PID. Only on POSIX systems: on Windows os.kill would terminate the process it is given."""
+    if os.name != "posix":
+        return
+
+    def watch() -> None:
+        while process_exists(main):
+            time.sleep(interval)
+        os._exit(1)
+
+    threading.Thread(target=watch, name="watch-main-process", daemon=True).start()
+
+
+def simulate_batch(columns: dict[str, np.ndarray], parameters: Parameters,
+                   government_share: float, paths: int,
+                   seed: np.random.SeedSequence) -> tuple[dict[str, np.ndarray], float]:
+    """One batch of paths, with its own random stream, and the peak memory of the process that
+    ran it. A module-level function, so that worker processes can run it."""
+    sample = bootstrap(columns, paths, parameters.years * 12, parameters.block_months,
+                       np.random.default_rng(seed))
+    arrays = plans(sample, parameters, government_share)
+    del sample
+    return arrays, peak_memory()
+
+
+def simulate(history: pd.DataFrame, parameters: Parameters, government_share: float,
+             workers: int = 1) -> tuple[dict[str, np.ndarray], float]:
+    """The year-end arrays of all paths, drawn in batches on `workers` processes, and the
+    largest peak memory of a process that drew a batch."""
+    if workers < 1:
+        raise ValueError("workers must be at least 1")
+    sizes = batch_sizes(parameters.paths, parameters.batch_paths)
+    seeds = np.random.SeedSequence(parameters.seed).spawn(len(sizes))
+    starts = np.cumsum([0, *sizes[:-1]])
+    columns = {name: history[name].to_numpy() for name in history.columns}
+    arrays = {key: np.empty((parameters.paths, parameters.years)) for key in KEYS}
+    tasks = [(columns, parameters, government_share, size, seed)
+             for size, seed in zip(sizes, seeds, strict=True)]
+    if workers == 1 or len(sizes) == 1:
+        batches = (simulate_batch(*task) for task in tasks)
+        peak = _store(arrays, starts, batches)
     else:
-        rng = np.random.default_rng(parameters.seed)
-        paths = bootstrap(history, parameters.paths, months, parameters.block_months, rng)
-    flows = [contributions.flows(ral, parameters.rules) for ral in parameters.ral]
+        # map yields the batches in order and drops each one once it is stored.
+        with ProcessPoolExecutor(max_workers=min(workers, len(sizes)),
+                                 mp_context=worker_context(),
+                                 initializer=watch_main_process,
+                                 initargs=(os.getpid(),)) as pool:
+            peak = _store(arrays, starts, pool.map(simulate_batch, *zip(*tasks, strict=True)))
+    return arrays, peak
+
+
+def _store(arrays: dict[str, np.ndarray], starts: np.ndarray, batches) -> float:
+    """Copy every batch into its rows; return the largest peak memory reported."""
+    peak = 0.0
+    for start, (batch, batch_peak) in zip(starts, batches, strict=True):
+        for key in KEYS:
+            arrays[key][start:start + len(batch[key])] = batch[key]
+        peak = max(peak, batch_peak)
+    return peak
+
+
+def run(history: pd.DataFrame, parameters: Parameters, government_share: float, *,
+        deterministic: bool = False, workers: int = 1) -> Result:
+    if deterministic:
+        arrays = plans(constant(history, parameters.years * 12), parameters, government_share)
+        worker_peak = 0.0
+    else:
+        arrays, worker_peak = simulate(history, parameters, government_share, workers)
     return Result(
+        worker_peak_memory=worker_peak,
         parameters=parameters,
-        flows=flows,
-        fund=fund_plan(paths["fund"], paths["government"], parameters.rules.contribution,
-                       parameters.fund, government_share),
-        etf_per_euro={name: etf_plan(paths[name], parameters.etf.ter[name], parameters.etf)
+        flows=[contributions.flows(ral, parameters.rules) for ral in parameters.ral],
+        fund={measure: arrays[f"fund_{measure}"] for measure in MEASURES},
+        etf_per_euro={name: {measure: arrays[f"{name}_{measure}"] for measure in MEASURES}
                       for name in ETFS},
-        prices=price_level(paths["inflation"]),
+        prices=arrays["prices"],
     )
 
 
 # --- summaries ----------------------------------------------------------------------------------
 
 
+def plan_percentiles(result: Result, percentiles) -> dict[tuple[str, str, str], np.ndarray]:
+    """Percentiles (one row per percentile, one column per year) of the fund and of each ETF
+    for 1 euro a year, by measure and terms. An ETF's percentiles for a RAL are these times its
+    yearly contribution, since a positive factor keeps the order of the paths."""
+    quantiles = {}
+    for measure in MEASURES:
+        plan_values = {"fund": result.fund[measure]}
+        plan_values.update({f"etf_{name}": result.etf_per_euro[name][measure] for name in ETFS})
+        for plan, values in plan_values.items():
+            quantiles[plan, measure, "nominal"] = np.percentile(values, percentiles, axis=0)
+            quantiles[plan, measure, "real"] = np.percentile(values / result.prices, percentiles,
+                                                             axis=0)
+    return quantiles
+
+
 def percentile_table(result: Result) -> pd.DataFrame:
     """Percentiles of every plan, RAL, measure and year, in nominal and real terms."""
     columns = [f"p{p}" for p in result.parameters.percentiles]
+    quantiles = plan_percentiles(result, result.parameters.percentiles)
+    plan_names = ("fund", *(f"etf_{name}" for name in ETFS))
     rows = []
     for flows in result.flows:
         for measure in MEASURES:
-            plans = {"fund": result.fund[measure]}
-            plans.update({f"etf_{name}": result.etf(name, measure, flows) for name in ETFS})
-            for plan, values in plans.items():
-                for terms, scaled in (("nominal", values), ("real", values / result.prices)):
-                    quantiles = np.percentile(scaled, result.parameters.percentiles, axis=0)
-                    for year, row in zip(result.years, quantiles.T, strict=True):
+            for plan in plan_names:
+                scale = 1.0 if plan == "fund" else flows.etf
+                for terms in ("nominal", "real"):
+                    values = scale * quantiles[plan, measure, terms]
+                    for year, row in zip(result.years, values.T, strict=True):
                         rows.append([flows.ral, plan, measure, terms, year, *row])
     return pd.DataFrame(rows, columns=["ral", "plan", "measure", "terms", "year", *columns])
 
@@ -355,13 +560,13 @@ def write_charts(result: Result, folder: Path) -> list[Path]:
     rows = -(-len(result.flows) // columns)
     figure, axes = plt.subplots(rows, columns, figsize=(4 * columns, 3.2 * rows), sharex=True,
                                 squeeze=False)
+    quantiles = plan_percentiles(result, [10, 50, 90])
+    labels = {"fund": "Fon.Te. Dinamico", "etf_world": "ETF MSCI World",
+              "etf_acwi": "ETF MSCI ACWI"}
     for axis, flows in zip(axes.flat, result.flows, strict=False):
-        plans = {"Fon.Te. Dinamico": result.fund["net"],
-                 "ETF MSCI World": result.etf("world", "net", flows),
-                 "ETF MSCI ACWI": result.etf("acwi", "net", flows)}
-        for (label, values), style in zip(plans.items(), ("-", "-", "--"), strict=True):
-            real = values / result.prices / 1000
-            low, median, high = np.percentile(real, [10, 50, 90], axis=0)
+        for (plan, label), style in zip(labels.items(), ("-", "-", "--"), strict=True):
+            scale = 1.0 if plan == "fund" else flows.etf
+            low, median, high = scale * quantiles[plan, "net", "real"] / 1000
             line, = axis.plot(years, median, style, label=label)
             if style == "-":
                 axis.fill_between(years, low, high, color=line.get_color(), alpha=0.15)

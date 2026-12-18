@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import json
 import sys
+import time
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import replace
 from pathlib import Path
 
@@ -99,16 +103,34 @@ def history_command(args: argparse.Namespace) -> int:
 VARIANTS = ("base", "credit-as-government", "fund-ter")
 
 
+def run_settings(args: argparse.Namespace, parameters: simulation.Parameters, workers: int,
+                 table: pd.DataFrame) -> dict:
+    """The settings of a run, as strict JSON: the income tax brackets as in the parameters
+    file, finite limits plus the top rate."""
+    values = dataclasses.asdict(parameters)
+    brackets = values["rules"].pop("brackets")
+    values["rules"]["brackets"] = [list(bracket) for bracket in brackets[:-1]]
+    values["rules"]["top_rate"] = brackets[-1][1]
+    return {"variant": args.variant, "deterministic": args.deterministic, "workers": workers,
+            "history": [f"{table.index[0]:%Y-%m}", f"{table.index[-1]:%Y-%m}"], **values}
+
+
 def simulate_command(args: argparse.Namespace) -> int:
     """Run the Monte Carlo simulation, write its tables and charts and print a summary."""
     root = _archive_root(args)
     if root is None:
         return 2
+    started = time.perf_counter()
     parameters = simulation.load_parameters(args.parameters)
     overrides = {key: value for key, value in (("paths", args.paths),
+                                               ("batch_paths", args.batch),
                                                ("block_months", args.block),
                                                ("seed", args.seed)) if value is not None}
     parameters = simulation.check(replace(parameters, **overrides))
+    workers = simulation.available_cores() if args.workers is None else args.workers
+    if workers < 1:
+        raise ValueError("workers must be at least 1")
+    workers = min(workers, len(simulation.batch_sizes(parameters.paths, parameters.batch_paths)))
     if args.variant == "fund-ter":
         parameters = simulation.with_fund_ter(parameters)
     credit_as_government = args.variant == "credit-as-government"
@@ -116,11 +138,14 @@ def simulate_command(args: argparse.Namespace) -> int:
                                 credit_as_government=credit_as_government)
     result = simulation.run(table, parameters,
                             composition.government_share(credit_as_government),
-                            deterministic=args.deterministic)
+                            deterministic=args.deterministic, workers=workers)
     name = (f"{args.variant}-deterministic" if args.deterministic
-            else f"{args.variant}-block{parameters.block_months}")
+            else f"{args.variant}-block{parameters.block_months}-paths{parameters.paths}"
+                 f"-batch{parameters.batch_paths}-seed{parameters.seed}")
     folder = args.output / "simulation" / name
     folder.mkdir(parents=True, exist_ok=True)
+    (folder / "settings.json").write_text(json.dumps(
+        run_settings(args, parameters, workers, table), indent=2, allow_nan=False) + "\n")
     tables = {
         "flows.csv": simulation.flows_table(result),
         "percentiles.csv": simulation.percentile_table(result),
@@ -131,7 +156,8 @@ def simulate_command(args: argparse.Namespace) -> int:
         frame.to_csv(folder / file_name, index=False)
     charts = [] if args.no_charts else simulation.write_charts(result, folder)
     drawn = ("one path at the average returns" if args.deterministic
-             else f"{parameters.paths} paths in blocks of {parameters.block_months} months")
+             else f"{parameters.paths} paths in blocks of {parameters.block_months} months "
+                  f"(batches of {parameters.batch_paths}, {workers} cores)")
     print(f"{drawn}, {parameters.years} years, history {table.index[0]:%Y-%m} .. "
           f"{table.index[-1]:%Y-%m}, variant {args.variant} -> {folder}")
     print("\nyearly contributions (the fund always receives "
@@ -143,6 +169,14 @@ def simulate_command(args: argparse.Namespace) -> int:
         print(simulation.summary(result, measure).round(3).to_string(index=False))
     for chart in charts:
         print(f"chart: {chart}")
+    print(f"\n{time.perf_counter() - started:.1f} s", end="")
+    own = simulation.peak_memory() / 1024 ** 3
+    if own:
+        print(f"; peak memory {own:.2f} GB in the main process", end="")
+        if workers > 1 and not args.deterministic:
+            print(f", {result.worker_peak_memory / 1024 ** 3:.2f} GB in the largest of "
+                  f"{workers} workers", end="")
+    print()
     return 0
 
 
@@ -177,6 +211,10 @@ def build_parser() -> argparse.ArgumentParser:
         sub.set_defaults(func=function)
         if command == "simulate":
             sub.add_argument("--paths", type=int, help="number of paths")
+            sub.add_argument("--batch", type=int, help="paths per batch (memory per core)")
+            sub.add_argument("--workers", type=int,
+                             help="processes that draw the batches (default: the cores "
+                                  "available, within a container's quota)")
             sub.add_argument("--block", type=int, help="months in a bootstrap block")
             sub.add_argument("--seed", type=int, help="seed of the random generator")
             sub.add_argument("--variant", choices=VARIANTS, default="base",
@@ -192,6 +230,10 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
+    except BrokenProcessPool:
+        print("error: a worker process was stopped, probably for lack of memory: lower --batch "
+              "or --workers", file=sys.stderr)
+        return 2
     except (archive.ArchiveError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

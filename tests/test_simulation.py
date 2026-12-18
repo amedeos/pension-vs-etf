@@ -1,5 +1,7 @@
 """Offline tests of the Monte Carlo simulation. Every value here is invented."""
 
+import json
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -133,6 +135,39 @@ def test_the_repository_parameters_load():
     assert simulation.with_fund_ter(parameters).fund.membership_fee == 0
 
 
+def test_parameters_written_before_batches_still_load(tmp_path):
+    old = tmp_path / "old.toml"
+    old.write_text("\n".join(line for line in REPOSITORY_PARAMETERS.read_text().splitlines()
+                             if not line.startswith("batch_paths")) + "\n")
+    assert simulation.load_parameters(old).batch_paths == simulation.Parameters.batch_paths
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def test_the_cpu_quota_is_found_in_nested_cgroups_v2(tmp_path):
+    write(tmp_path / "a" / "b" / "cpu.max", "max 100000\n")
+    write(tmp_path / "a" / "cpu.max", "300000 100000\n")
+    assert simulation.cgroup_cpu_limit("0::/a/b\n", tmp_path) == 3.0
+    assert simulation.cgroup_cpu_limit("0::/\n", tmp_path) is None
+
+
+def test_the_cpu_quota_is_found_in_cgroups_v1(tmp_path):
+    folder = tmp_path / "cpu,cpuacct" / "docker" / "x"
+    write(folder / "cpu.cfs_quota_us", "250000\n")
+    write(folder / "cpu.cfs_period_us", "100000\n")
+    write(tmp_path / "cpu,cpuacct" / "cpu.cfs_quota_us", "-1\n")
+    write(tmp_path / "cpu,cpuacct" / "cpu.cfs_period_us", "100000\n")
+    text = "12:memory:/docker/x\n4:cpu,cpuacct:/docker/x\n"
+    assert simulation.cgroup_cpu_limit(text, tmp_path) == 2.5
+
+
+def test_workers_never_fork():
+    assert simulation.worker_context().get_start_method() in ("forkserver", "spawn")
+
+
 def test_parameters_that_cannot_give_a_result_are_refused(tmp_path):
     with pytest.raises(ValueError, match="paths"):
         simulation.check(replace(simulation.Parameters(), paths=0))
@@ -140,6 +175,59 @@ def test_parameters_that_cannot_give_a_result_are_refused(tmp_path):
     broken.write_text(REPOSITORY_PARAMETERS.read_text().replace("[variants]", "[other]"))
     with pytest.raises(ValueError, match="missing or invalid parameter"):
         simulation.load_parameters(broken)
+
+
+def test_batches_cover_every_path_once():
+    assert simulation.batch_sizes(10, 3) == [3, 3, 3, 1]
+    assert simulation.batch_sizes(9, 3) == [3, 3, 3]
+    assert simulation.batch_sizes(2, 5) == [2]
+    assert simulation.available_cores() >= 1
+    with pytest.raises(ValueError, match="batch_paths"):
+        simulation.check(replace(simulation.Parameters(), batch_paths=0))
+
+
+def small_history():
+    months = pd.date_range("2001-01-31", periods=24, freq="ME")
+    rng = np.random.default_rng(3)
+    return pd.DataFrame({column: rng.normal(0.004, 0.03, len(months))
+                         for column in ("fund", "government", "world", "acwi", "inflation")},
+                        index=months)
+
+
+def test_process_exists_tells_a_live_process_from_a_finished_one():
+    import subprocess
+    import sys
+
+    finished = subprocess.run([sys.executable, "-c", "pass"], check=True)
+    assert simulation.process_exists(os.getpid())
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    assert not simulation.process_exists(child.pid)
+    assert finished.returncode == 0
+    assert simulation.peak_memory() > 0
+
+
+def test_the_cores_do_not_change_the_result():
+    parameters = replace(simulation.Parameters(), years=2, paths=11, batch_paths=3,
+                         ral=(40_000.0,))
+    one = simulation.run(small_history(), parameters, 0.31, workers=1)
+    two = simulation.run(small_history(), parameters, 0.31, workers=2)
+    assert np.array_equal(one.fund["net"], two.fund["net"])
+    assert np.array_equal(one.etf_per_euro["acwi"]["gross"], two.etf_per_euro["acwi"]["gross"])
+    assert np.array_equal(one.prices, two.prices)
+    assert one.fund["gross"].shape == (11, 2)
+
+
+def test_scaled_percentiles_equal_the_percentiles_of_each_ral():
+    parameters = replace(simulation.Parameters(), years=2, paths=50, batch_paths=20)
+    result = simulation.run(small_history(), parameters, 0.31)
+    table = simulation.percentile_table(result).set_index(["ral", "plan", "measure", "terms",
+                                                           "year"]).sort_index()
+    flows = result.flows[-1]
+    direct = np.percentile(result.etf("world", "net", flows) / result.prices,
+                           parameters.percentiles, axis=0)
+    scaled = table.loc[(flows.ral, "etf_world", "net", "real")].to_numpy().T
+    assert np.allclose(scaled, direct, rtol=1e-12)
 
 
 def test_a_deterministic_run_uses_the_geometric_means():
@@ -174,11 +262,15 @@ def test_the_commands_run_on_an_invented_archive(tmp_path, capsys):
                      "--output", str(output)]) == 0
     assert (output / "history" / "monthly.csv").exists()
     assert cli.main([*common, "simulate", "--parameters", str(parameters), "--output",
-                     str(output), "--variant", "credit-as-government"]) == 0
-    folder = output / "simulation" / "credit-as-government-block3"
+                     str(output), "--variant", "credit-as-government", "--workers", "2",
+                     "--batch", "7"]) == 0
+    folder = output / "simulation" / "credit-as-government-block3-paths20-batch7-seed20261218"
     for name in ("flows.csv", "percentiles.csv", "fund_ahead.csv", "overtaking.csv",
-                 "amounts.png", "probability.png"):
+                 "amounts.png", "probability.png", "settings.json"):
         assert (folder / name).exists(), name
+    settings = json.loads((folder / "settings.json").read_text(), parse_constant=pytest.fail)
+    assert settings["rules"]["top_rate"] == 0.43
+    assert settings["batch_paths"] == 7
     shares = pd.read_csv(folder / "overtaking.csv").groupby(["ral", "etf", "measure"])["share"]
     assert shares.sum().to_numpy() == pytest.approx(1.0)
     assert "probability that the fund is ahead" in capsys.readouterr().out
@@ -190,3 +282,6 @@ def test_the_commands_run_on_an_invented_archive(tmp_path, capsys):
     assert cli.main([*common, "simulate", "--parameters", str(parameters), "--output",
                      str(output), "--paths", "0"]) == 2
     assert "paths must be at least 1" in capsys.readouterr().err
+    assert cli.main([*common, "simulate", "--parameters", str(parameters), "--output",
+                     str(output), "--workers", "0"]) == 2
+    assert "workers must be at least 1" in capsys.readouterr().err
