@@ -114,6 +114,14 @@ def test_the_hedge_uses_the_rates_known_at_the_start_of_each_period():
     assert carry.iloc[1:].to_numpy() == pytest.approx([0.03 / 365, 0.04 / 365])
 
 
+def test_the_hedge_ignores_rates_older_than_ten_days():
+    index = pd.DatetimeIndex(["2020-01-20", "2020-01-21", "2020-01-22"])
+    home = pd.Series([4.0], index=pd.DatetimeIndex(["2020-01-08"]))
+    foreign = pd.Series([1.0, 1.0], index=pd.DatetimeIndex(["2020-01-08", "2020-01-21"]))
+    carry = bonds.hedge_carry(index, home, foreign)
+    assert carry.iloc[1:].isna().all()  # the euro rate is 12 days old on 2020-01-20
+
+
 def test_splice_takes_the_fallback_until_the_primary_starts():
     dates = pd.date_range("2020-01-01", periods=5)
     fallback = pd.Series([np.nan, 0.1, 0.1, 0.1, 0.1], index=dates)
@@ -129,7 +137,7 @@ def test_levels_start_on_the_date_before_the_first_return():
     levels = bonds.to_levels(bonds.from_first_return(returns))
     assert list(levels.index) == list(dates[1:])
     assert levels.tolist() == pytest.approx([100.0, 110.0, 110.0])
-    with pytest.raises(ValueError, match="missing"):
+    with pytest.raises(ValueError, match="x: missing return on 2020-01-03"):
         bonds.from_first_return(pd.Series([np.nan, 0.1, np.nan, 0.1], index=dates, name="x"))
 
 

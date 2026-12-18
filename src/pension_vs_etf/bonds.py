@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 
 DAYS_PER_YEAR = 365.0
 MAX_GAP_DAYS = 31  # a longer gap between two dates means missing data, not a holiday
+MAX_RATE_AGE_DAYS = 10  # an older short rate is not used for the hedge carry
 # A gap that ends after this date cuts into the simulations from 2000: warn about it.
 WARN_AFTER = pd.Timestamp("1997-12-31")
 SVENSSON_FIELDS = ("beta0", "beta1", "beta2", "beta3", "tau1", "tau2")
@@ -175,10 +176,12 @@ def hedge_carry(index: pd.DatetimeIndex, home: pd.Series, foreign: pd.Series) ->
     period between two dates of `index`: the difference of the short rates (in percent, the
     last values known at the start of the period) times the elapsed time. This is covered
     interest parity with government bill rates on both sides; the forward points of a real
-    hedge follow interbank rates, so the carry is only close to them."""
+    hedge follow interbank rates, so the carry is only close to them. A rate older than
+    `MAX_RATE_AGE_DAYS` is not used: the carry is NaN, so the gap shows as missing returns."""
     starts = index[:-1]
-    home_rate = home.sort_index().reindex(starts, method="ffill").to_numpy()
-    foreign_rate = foreign.sort_index().reindex(starts, method="ffill").to_numpy()
+    age = pd.Timedelta(days=MAX_RATE_AGE_DAYS)
+    home_rate = home.sort_index().reindex(starts, method="ffill", tolerance=age).to_numpy()
+    foreign_rate = foreign.sort_index().reindex(starts, method="ffill", tolerance=age).to_numpy()
     carry = (home_rate - foreign_rate) / 100 * year_fractions(index)[1:]
     return pd.Series(np.concatenate([[np.nan], carry]), index=index, name="carry")
 
@@ -197,9 +200,9 @@ def from_first_return(returns: pd.Series) -> pd.Series:
         raise ValueError(f"{returns.name}: no returns")
     position = returns.index.get_loc(first)
     trimmed = returns.iloc[max(position - 1, 0):].copy()
-    if trimmed.iloc[1:].isna().any():
-        raise ValueError(f"{returns.name}: missing returns after "
-                         f"{trimmed.index[0].date()}")
+    gaps = trimmed.iloc[1:].isna()
+    if gaps.any():
+        raise ValueError(f"{returns.name}: missing return on {gaps.idxmax().date()}")
     trimmed.iloc[0] = np.nan
     return trimmed
 
@@ -271,10 +274,13 @@ def short_rates(specs: Mapping[str, archive.SeriesSpec], root: Path) -> tuple[pd
 
 def us_treasuries_hedged(specs: Mapping[str, archive.SeriesSpec], root: Path,
                          weights: Mapping[float, float] = US_TREASURY_WEIGHTS) -> pd.Series:
-    """US Treasuries hedged into euros: the dollar return plus the carry of the hedge."""
+    """US Treasuries hedged into euros: the dollar return plus the carry of the hedge. The
+    series ends where the short rates stop: when one source is updated later than another,
+    its last dates have no carry yet."""
     local = us_treasuries(specs, root, weights)
     carry = hedge_carry(local.index, *short_rates(specs, root))
-    return (local + carry).rename("us_treasuries_hedged_eur")
+    hedged = (local + carry).rename("us_treasuries_hedged_eur")
+    return hedged.loc[: carry.last_valid_index()]
 
 
 LADDERS = {
