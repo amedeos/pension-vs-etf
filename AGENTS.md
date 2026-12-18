@@ -20,6 +20,7 @@ uv run pytest                             # offline tests
 uv run ruff check .                       # lint (line length 100)
 uv run pension-vs-etf check               # is every configured series in the archive?
 uv run pension-vs-etf --data-dir <archive>/data check
+uv run pension-vs-etf bonds               # bond ladder indexes in output/bonds/
 ```
 
 ## Code map
@@ -27,6 +28,9 @@ uv run pension-vs-etf --data-dir <archive>/data check
 - `src/pension_vs_etf/archive.py`: finds the archive (`--data-dir`, `MARKET_DATA_DIR`, or
   `../market-historical-data/data`), reads `date,level` files into pandas Series and checks the
   configured series.
+- `src/pension_vs_etf/bonds.py`: exact repricing of par bonds on spot curves (Svensson) and
+  par yield curves, constant-maturity ladders, the currency hedge, and the three ladders of the
+  models (euro area governments, US Treasuries, US Treasuries hedged into euros).
 - `src/pension_vs_etf/cli.py`: the `pension-vs-etf` command, one sub-command per task.
 - `config/series.csv`: hand-maintained list of the series the models use, with their path in
   the archive, their source and their use (`open` or `personal`).
