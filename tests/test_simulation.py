@@ -11,6 +11,7 @@ import pytest
 
 from pension_vs_etf import cli, simulation
 from tests.fakes import invented_archive
+from tests.test_output import EXPONENT
 
 REPOSITORY_PARAMETERS = Path(__file__).resolve().parents[1] / "config" / "simulation.toml"
 FREE = simulation.Fund(management_cost=0.0, membership_fee=0.0, tax_rate=0.0)
@@ -56,8 +57,9 @@ def test_an_etf_without_costs_grows_as_an_annuity_and_pays_tax_on_gains():
 
 
 def test_an_etf_pays_its_stamp_duty_and_no_tax_on_a_loss():
-    plan = simulation.etf_plan(np.zeros((1, 12)), 0.0, replace(FREE_ETF, stamp_duty=0.002))
+    plan = simulation.etf_plan(np.zeros((1, 24)), 0.0, replace(FREE_ETF, stamp_duty=0.002))
     assert plan["gross"][0, 0] == pytest.approx(0.998)
+    assert plan["duty"][0].tolist() == pytest.approx([0.002, 0.002 + 0.002 * (0.998 + 1)])
     losing = simulation.etf_plan(np.full((1, 12), -0.01), 0.0, replace(FREE_ETF, gains_tax=0.26))
     assert losing["net"][0, 0] == losing["gross"][0, 0]
 
@@ -86,6 +88,9 @@ def test_the_fund_tax_is_symmetric(monthly):
                                  0.3)["gross"][0, 0]
     assert taxed == pytest.approx(untaxed - 0.2 * (untaxed - 1200))
     assert (taxed > untaxed) == (monthly < 0)
+    tax = simulation.fund_plan(returns, np.zeros((1, 12)), 1200.0, replace(FREE, tax_rate=0.2),
+                               0.3)["tax"][0, 0]
+    assert tax == pytest.approx(untaxed - taxed)
 
 
 def test_government_bonds_are_taxed_on_62_5_percent_of_their_result():
@@ -184,6 +189,8 @@ def test_batches_cover_every_path_once():
     assert simulation.available_cores() >= 1
     with pytest.raises(ValueError, match="batch_paths"):
         simulation.check(replace(simulation.Parameters(), batch_paths=0))
+    with pytest.raises(ValueError, match="more than once"):
+        simulation.check(replace(simulation.Parameters(), ral=(30_000.0, 40_000.0, 30_000.0)))
 
 
 def small_history():
@@ -230,6 +237,25 @@ def test_scaled_percentiles_equal_the_percentiles_of_each_ral():
     assert np.allclose(scaled, direct, rtol=1e-12)
 
 
+def test_the_parts_of_the_savings_add_up_to_the_mean_net_value():
+    parameters = replace(simulation.Parameters(), years=2, paths=40, batch_paths=40)
+    result = simulation.run(small_history(), parameters, 0.31)
+    for flows in result.flows:
+        parts = simulation.who_pays(result, flows)
+        fund, etf = parts["fund"], parts["world"]
+        assert sum(value for key, value in fund.items() if key != "net") == pytest.approx(
+            result.fund["net"][:, -1].mean(), rel=1e-12)
+        assert sum(value for key, value in etf.items() if key != "net") == pytest.approx(
+            result.etf("world", "net", flows)[:, -1].mean(), rel=1e-12)
+        assert fund["you"] + fund["state"] + fund["employer"] == pytest.approx(
+            2 * parameters.rules.contribution)
+        assert etf["you"] == fund["you"] == pytest.approx(2 * flows.etf)
+        assert etf["yearly_tax"] < 0 and etf["exit_tax"] <= 0 and fund["exit_tax"] <= 0
+    first = simulation.who_pays(result, result.flows[0], "acwi", year=1)
+    assert first["acwi"]["net"] == pytest.approx(
+        result.etf("acwi", "net", result.flows[0])[:, 0].mean())
+
+
 def test_a_deterministic_run_uses_the_geometric_means():
     months = pd.date_range("2001-01-31", periods=24, freq="ME")
     history = pd.DataFrame({"fund": 0.004, "government": 0.001, "world": 0.005, "acwi": 0.005,
@@ -266,8 +292,14 @@ def test_the_commands_run_on_an_invented_archive(tmp_path, capsys):
                      "--batch", "7"]) == 0
     folder = output / "simulation" / "credit-as-government-block3-paths20-batch7-seed20261218"
     for name in ("flows.csv", "percentiles.csv", "fund_ahead.csv", "overtaking.csv",
-                 "amounts.png", "probability.png", "settings.json"):
+                 "settings.json"):
         assert (folder / name).exists(), name
+    assert sorted(path.name for path in (folder / "charts").iterdir()) == [
+        "01_decision_matrix.png", "02_exit_taxes.png", "03_final_values.png",
+        "04_advantage_over_time.png", "05_overtaking.png", "06_who_pays.png",
+        "07_risk_return.png", "08_values_over_time.png", "09_lead_by_year.png"]
+    assert sorted(path.name for path in (output / "history" / "charts").iterdir()) == [
+        "10_history_growth.png", "11_history_annual.png"]
     settings = json.loads((folder / "settings.json").read_text(), parse_constant=pytest.fail)
     assert settings["rules"]["top_rate"] == 0.43
     assert settings["batch_paths"] == 7
@@ -279,6 +311,25 @@ def test_the_commands_run_on_an_invented_archive(tmp_path, capsys):
                          str(output), "--deterministic", "--no-charts",
                          "--variant", variant]) == 0
         assert (output / "simulation" / f"{variant}-deterministic" / "flows.csv").exists()
+    assert cli.main([*common, "simulate", "--parameters", str(parameters), "--output",
+                     str(output), "--deterministic"]) == 0
+    assert (output / "simulation" / "base-deterministic" / "charts" / "01_decision_matrix.png"
+            ).exists()
+    assert cli.main([*common, "sensitivity", "--parameters", str(parameters), "--output",
+                     str(output), "--workers", "1"]) == 0
+    folder = output / "sensitivity" / "paths20-batch20-seed20261218"
+    frame = pd.read_csv(folder / "sensitivity.csv")
+    assert list(dict.fromkeys(frame["variant"])) == [label for label, _, _ in cli.SENSITIVITY]
+    assert frame["block_months"].tolist()[:3] == [3, 3, 3]
+    assert set(frame.loc[frame.variant == "blocks of 24 months", "block_months"]) == {24}
+    assert len(frame) == len(cli.SENSITIVITY) * 2 * len(simulation.load_parameters(parameters).ral)
+    assert (folder / "12_sensitivity.png").exists()
+    base = pd.read_csv(output / "simulation" / "base-deterministic" / "flows.csv")
+    assert len(base) == len(frame["ral"].unique())
+    for path in output.rglob("*.csv"):
+        assert not EXPONENT.search(path.read_text()), path
+    for path in output.rglob("settings.json"):
+        assert not EXPONENT.search(path.read_text()), path
     assert cli.main([*common, "simulate", "--parameters", str(parameters), "--output",
                      str(output), "--paths", "0"]) == 2
     assert "paths must be at least 1" in capsys.readouterr().err

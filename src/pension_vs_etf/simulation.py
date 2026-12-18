@@ -99,6 +99,8 @@ def check(parameters: Parameters) -> Parameters:
             raise ValueError(f"{name} must be at least 1")
     if not parameters.ral:
         raise ValueError("the RAL grid is empty")
+    if len(set(parameters.ral)) < len(parameters.ral):
+        raise ValueError("the RAL grid lists a value more than once")
     return parameters
 
 
@@ -179,16 +181,16 @@ def constant(history: pd.DataFrame, months: int) -> dict[str, np.ndarray]:
 
 def fund_plan(fund_returns: np.ndarray, government_returns: np.ndarray, contribution: float,
               fund: Fund, government_share: float) -> dict[str, np.ndarray]:
-    """Year-end values of the fund, before and after the tax on the benefit: arrays of shape
-    (paths, years)."""
+    """Year-end values of the fund, before and after the tax on the benefit, and the yearly tax
+    paid so far (a loss gives a credit, so it can fall): arrays of shape (paths, years)."""
     paths, months = fund_returns.shape
     years = months // 12
     invested = (contribution - fund.membership_fee) / 12
     # As in the fund's accounts (2025 financial statements), the government part of the result
     # is what the government bonds actually earned, not their share of the assets.
     government_rate = fund.tax_rate * fund.government_taxable_share
-    value = np.zeros(paths)
-    gross = np.empty((paths, years))
+    value, tax_paid = np.zeros(paths), np.zeros(paths)
+    gross, tax = np.empty((paths, years)), np.empty((paths, years))
     result_government, result_other = np.zeros(paths), np.zeros(paths)
     for month in range(years * 12):
         value += invested
@@ -199,19 +201,23 @@ def fund_plan(fund_returns: np.ndarray, government_returns: np.ndarray, contribu
         result_government += from_government - cost * government_share
         result_other += earned - from_government - cost * (1 - government_share)
         if month % 12 == 11:
-            value -= fund.tax_rate * result_other + government_rate * result_government
+            year_tax = fund.tax_rate * result_other + government_rate * result_government
+            value -= year_tax
+            tax_paid += year_tax
             gross[:, month // 12] = value
+            tax[:, month // 12] = tax_paid
             result_government[:] = 0.0
             result_other[:] = 0.0
     years_of_membership = np.arange(1, years + 1)
     deducted = contribution * years_of_membership
     # The tax falls on the deducted contributions, but never on more than the fund is worth.
     net = gross - fund.benefit_tax(years_of_membership) * np.minimum(gross, deducted)
-    return {"gross": gross, "net": net}
+    return {"gross": gross, "net": net, "tax": tax}
 
 
 def etf_plan(returns: np.ndarray, ter: float, etf: Etf) -> dict[str, np.ndarray]:
-    """Year-end values of an ETF plan of 1 euro a year, before and after the tax on the gains."""
+    """Year-end values of an ETF plan of 1 euro a year, before and after the tax on the gains,
+    and the stamp duty paid so far."""
     paths, months = returns.shape
     years = months // 12
     value, duty_paid = np.zeros(paths), np.zeros(paths)
@@ -227,7 +233,7 @@ def etf_plan(returns: np.ndarray, ter: float, etf: Etf) -> dict[str, np.ndarray]
     paid = np.arange(1, years + 1)
     # The stamp duty lowers the value but not the taxable gain: it is not a deductible cost.
     net = gross - etf.gains_tax * np.maximum(gross + duty - paid, 0.0)
-    return {"gross": gross, "net": net}
+    return {"gross": gross, "net": net, "duty": duty}
 
 
 def price_level(inflation: np.ndarray) -> np.ndarray:
@@ -254,9 +260,12 @@ class Result:
         return flows.etf * self.etf_per_euro[name][measure]
 
 
-# The year-end arrays of a batch: the fund, the ETFs per euro, and the price level.
-KEYS = ("fund_gross", "fund_net", *(f"{name}_{measure}" for name in ETFS for measure in MEASURES),
-        "prices")
+# The year-end arrays of a batch: the fund (with the yearly tax paid so far), the ETFs per euro
+# (with the stamp duty paid so far), and the price level.
+FUND_ARRAYS = (*MEASURES, "tax")
+ETF_ARRAYS = (*MEASURES, "duty")
+KEYS = (*(f"fund_{item}" for item in FUND_ARRAYS),
+        *(f"{name}_{item}" for name in ETFS for item in ETF_ARRAYS), "prices")
 
 
 def _folders(base: Path, path: str) -> list[Path]:
@@ -334,10 +343,10 @@ def plans(sample: dict[str, np.ndarray], parameters: Parameters,
     """The year-end arrays `KEYS` of some paths."""
     fund = fund_plan(sample["fund"], sample["government"], parameters.rules.contribution,
                      parameters.fund, government_share)
-    arrays = {"fund_gross": fund["gross"], "fund_net": fund["net"]}
+    arrays = {f"fund_{item}": fund[item] for item in FUND_ARRAYS}
     for name in ETFS:
         etf = etf_plan(sample[name], parameters.etf.ter[name], parameters.etf)
-        arrays.update({f"{name}_{measure}": etf[measure] for measure in MEASURES})
+        arrays.update({f"{name}_{item}": etf[item] for item in ETF_ARRAYS})
     arrays["prices"] = price_level(sample["inflation"])
     return arrays
 
@@ -439,8 +448,8 @@ def run(history: pd.DataFrame, parameters: Parameters, government_share: float, 
         worker_peak_memory=worker_peak,
         parameters=parameters,
         flows=[contributions.flows(ral, parameters.rules) for ral in parameters.ral],
-        fund={measure: arrays[f"fund_{measure}"] for measure in MEASURES},
-        etf_per_euro={name: {measure: arrays[f"{name}_{measure}"] for measure in MEASURES}
+        fund={item: arrays[f"fund_{item}"] for item in FUND_ARRAYS},
+        etf_per_euro={name: {item: arrays[f"{name}_{item}"] for item in ETF_ARRAYS}
                       for name in ETFS},
         prices=arrays["prices"],
     )
@@ -449,18 +458,22 @@ def run(history: pd.DataFrame, parameters: Parameters, government_share: float, 
 # --- summaries ----------------------------------------------------------------------------------
 
 
-def plan_percentiles(result: Result, percentiles) -> dict[tuple[str, str, str], np.ndarray]:
+def plan_percentiles(result: Result, percentiles, measures: tuple[str, ...] = MEASURES,
+                     terms: tuple[str, ...] = ("nominal", "real")
+                     ) -> dict[tuple[str, str, str], np.ndarray]:
     """Percentiles (one row per percentile, one column per year) of the fund and of each ETF
     for 1 euro a year, by measure and terms. An ETF's percentiles for a RAL are these times its
     yearly contribution, since a positive factor keeps the order of the paths."""
     quantiles = {}
-    for measure in MEASURES:
+    for measure in measures:
         plan_values = {"fund": result.fund[measure]}
         plan_values.update({f"etf_{name}": result.etf_per_euro[name][measure] for name in ETFS})
         for plan, values in plan_values.items():
-            quantiles[plan, measure, "nominal"] = np.percentile(values, percentiles, axis=0)
-            quantiles[plan, measure, "real"] = np.percentile(values / result.prices, percentiles,
-                                                             axis=0)
+            if "nominal" in terms:
+                quantiles[plan, measure, "nominal"] = np.percentile(values, percentiles, axis=0)
+            if "real" in terms:
+                quantiles[plan, measure, "real"] = np.percentile(values / result.prices,
+                                                                 percentiles, axis=0)
     return quantiles
 
 
@@ -523,6 +536,31 @@ def flows_table(result: Result) -> pd.DataFrame:
         "etf": f.etf} for f in result.flows])
 
 
+def who_pays(result: Result, flows: contributions.Flows, name: str = "world",
+             year: int | None = None) -> dict[str, dict[str, float]]:
+    """Where the mean net value after `year` years (the last by default) comes from, for the
+    fund and for an ETF, in euros. The parts add up exactly, since means add up: the worker's
+    net cost, the income tax saved (the State) and the employer's contribution; the market gains
+    net of costs; minus the yearly tax or stamp duty paid and the tax due when paid out."""
+    column = (year or len(result.years)) - 1
+    years = column + 1
+    fund_gross = result.fund["gross"][:, column].mean()
+    fund_tax = result.fund["tax"][:, column].mean()
+    fund_net = result.fund["net"][:, column].mean()
+    paid_in = flows.fund * years
+    fund = {"you": flows.etf * years, "state": flows.saving * years,
+            "employer": flows.employer * years, "gains": fund_gross + fund_tax - paid_in,
+            "yearly_tax": -fund_tax, "exit_tax": fund_net - fund_gross, "net": fund_net}
+    per_euro = result.etf_per_euro[name]
+    etf_gross = flows.etf * per_euro["gross"][:, column].mean()
+    etf_duty = flows.etf * per_euro["duty"][:, column].mean()
+    etf_net = flows.etf * per_euro["net"][:, column].mean()
+    etf = {"you": flows.etf * years, "state": 0.0, "employer": 0.0,
+           "gains": etf_gross + etf_duty - flows.etf * years, "yearly_tax": -etf_duty,
+           "exit_tax": etf_net - etf_gross, "net": etf_net}
+    return {"fund": fund, name: etf}
+
+
 def summary(result: Result, measure: str = "net", horizons: tuple[int, ...] = (10, 20, 30),
             ) -> pd.DataFrame:
     """Median values in thousands of euros (nominal) and the probability that the fund leads,
@@ -542,60 +580,3 @@ def summary(result: Result, measure: str = "net", horizons: tuple[int, ...] = (1
                                                   > etf[:, column]).mean()
         rows.append(row)
     return pd.DataFrame(rows)
-
-
-# --- charts -------------------------------------------------------------------------------------
-
-
-def write_charts(result: Result, folder: Path) -> list[Path]:
-    """Two PNG charts: the net real values of every RAL, and the probability that the fund
-    leads, year by year."""
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    years = result.years
-    columns = 4
-    rows = -(-len(result.flows) // columns)
-    figure, axes = plt.subplots(rows, columns, figsize=(4 * columns, 3.2 * rows), sharex=True,
-                                squeeze=False)
-    quantiles = plan_percentiles(result, [10, 50, 90])
-    labels = {"fund": "Fon.Te. Dinamico", "etf_world": "ETF MSCI World",
-              "etf_acwi": "ETF MSCI ACWI"}
-    for axis, flows in zip(axes.flat, result.flows, strict=False):
-        for (plan, label), style in zip(labels.items(), ("-", "-", "--"), strict=True):
-            scale = 1.0 if plan == "fund" else flows.etf
-            low, median, high = scale * quantiles[plan, "net", "real"] / 1000
-            line, = axis.plot(years, median, style, label=label)
-            if style == "-":
-                axis.fill_between(years, low, high, color=line.get_color(), alpha=0.15)
-        axis.set_title(f"RAL {flows.ral:,.0f}: ETF {flows.etf:,.0f} a year", fontsize=9)
-        axis.grid(alpha=0.3)
-    for axis in axes.flat[len(result.flows):]:
-        axis.set_visible(False)
-    axes.flat[0].legend(fontsize=8)
-    figure.supylabel("thousands of euros of today, net if paid out (median, 10-90%)")
-    figure.supxlabel("years")
-    figure.tight_layout()
-    amounts = folder / "amounts.png"
-    figure.savefig(amounts, dpi=120)
-    plt.close(figure)
-
-    figure, axes = plt.subplots(1, len(ETFS), figsize=(11, 4), sharey=True)
-    for axis, name in zip(axes, ETFS, strict=True):
-        for flows in result.flows:
-            ahead = (result.fund["net"] > result.etf(name, "net", flows)).mean(axis=0)
-            axis.plot(years, 100 * ahead, label=f"RAL {flows.ral / 1000:.0f}k")
-        axis.set_title(f"Fon.Te. ahead of the ETF on MSCI {name.upper()} (net if paid out)",
-                       fontsize=10)
-        axis.set_xlabel("years")
-        axis.set_ylim(0, 100)
-        axis.grid(alpha=0.3)
-    axes[0].set_ylabel("share of the paths, %")
-    axes[-1].legend(fontsize=8)
-    figure.tight_layout()
-    probability = folder / "probability.png"
-    figure.savefig(probability, dpi=120)
-    plt.close(figure)
-    return [amounts, probability]

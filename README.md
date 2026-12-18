@@ -58,6 +58,13 @@ This repository is public, while most of its inputs are licensed for personal us
   them.
 - The quota values of Concreto never leave the archive: its legal notes forbid any
   reproduction.
+- The history charts (`10_history_growth.png`, `11_history_annual.png`) show the levels and the
+  yearly returns of the MSCI indexes: they stay in `output/`.
+
+Every CSV in `output/`, and every `settings.json`, writes its numbers in plain decimal notation,
+with the shortest digits that read back to the same value (`0.00002`, not `2e-05`; `30000`, not
+`30000.0`); missing values in a CSV are empty. The archive may use exponents for tiny values (Python `repr`), which the reader
+accepts.
 
 ## Sources and their terms
 
@@ -94,6 +101,7 @@ uv run pension-vs-etf history             # monthly history of the composition i
 uv run pension-vs-etf simulate            # Monte Carlo simulation in output/simulation/
 uv run pension-vs-etf simulate --variant credit-as-government --block 24 --paths 20000
 uv run pension-vs-etf simulate --paths 1000000 --workers 6   # one million paths on six cores
+uv run pension-vs-etf sensitivity --paths 100000   # the same with other assumptions
 uv run pytest                             # offline tests
 uv run ruff check .                       # lint (line length 100)
 ```
@@ -108,7 +116,9 @@ src/pension_vs_etf/
   bonds.py                 returns of constant-maturity government bond ladders and the hedge
   composition.py           monthly history of the fund's new composition and of the ETF indexes
   contributions.py         yearly cash flows of both plans at the same net cost
-  simulation.py            the Monte Carlo simulation, its tables and charts
+  simulation.py            the Monte Carlo simulation and its tables
+  charts.py                the charts of a simulation, of the history and of the sensitivity
+  output.py                CSV files with numbers in plain decimal notation
   cli.py                   the `pension-vs-etf` command
 tests/                     offline tests on invented values
 results/                   published results, each one committed on purpose
@@ -161,7 +171,9 @@ before 2004 is only a stand-in for the euro area.
 
 `pension-vs-etf history` writes the monthly returns from 2001-01 to 2026-11 (`[history]` in
 `config/simulation.toml`) to `output/history/monthly.csv` and prints their calendar-year
-returns. Monthly returns compare the last values of two consecutive months. The fund holds the
+returns. Two charts go to `output/history/charts/`: the growth of 100 euros, with the falls from
+each peak, of the composition (gross of the fund's tax and costs), MSCI World, MSCI ACWI and
+prices (`10_history_growth.png`), and their calendar-year returns (`11_history_annual.png`). Monthly returns compare the last values of two consecutive months. The fund holds the
 composition of the benchmark in the call for managers of July 2025, rebalanced every month:
 
 | Component | Weight | Built from | Taxed as government bonds |
@@ -224,9 +236,10 @@ every RAL of `config/simulation.toml`:
   (`--workers`; in a container, its CPU quota). Workers start with forkserver (spawn on
   Windows), never with fork. A result depends on the seed, the number of paths and the batch
   size, not on the number of cores. Memory: about 0.3 GB per core at the default batch, plus
-  about 1.7 GB per million paths in the main process for the year-end values. One million paths
-  take about 16 seconds on six cores and 4 GB in all (measured in December 2026); ten million
-  would need about 25 GB. When memory runs out, the system usually stops the main process, the
+  about 2.4 GB per million paths in the main process for the year-end values (values, yearly
+  tax and stamp duty paid). One million paths take 15 to 30 seconds on six cores, depending on
+  the load of the machine, about 10 seconds more for the charts, and 4.6 GB in all (measured in
+  December 2026); ten million would need about 32 GB. When memory runs out, the system usually stops the main process, the
   largest one; its workers then stop by themselves within a second.
 
 It writes to `output/simulation/<variant>-block<months>-paths<paths>-batch<batch>-seed<seed>/`
@@ -235,11 +248,33 @@ every RAL
 (`flows.csv`), the percentiles of every plan, measure and year in nominal and real terms
 (`percentiles.csv`), the share of the paths in which the fund is ahead of each ETF year by year
 (`fund_ahead.csv`), the year in which each ETF overtakes the fund for good (`overtaking.csv`, 0
-when it never does), and two charts, and it prints the time and the peak memory of the main
-process and of the largest worker. Options: `--paths`, `--batch`, `--workers`, `--block`,
-`--seed`, `--variant`
-(`credit-as-government`, or `fund-ter` for the whole 0.27% TER without the fixed fee), and
-`--deterministic` for one path at the average return of every series, as a check.
+when it never does), and the charts below, and it prints the time and the peak memory of the
+main process and of the largest worker. Options: `--paths`, `--batch`, `--workers`, `--block`,
+`--seed`, `--variant` (`credit-as-government`, or `fund-ter` for the whole 0.27% TER without
+the fixed fee), `--deterministic` for one path at the average return of every series, as a
+check, and `--no-charts`.
+
+The charts, in `charts/` (net if paid out unless stated; values in euros of today divide by the
+prices of the same path):
+
+| File | What it shows |
+| --- | --- |
+| `01_decision_matrix.png` | share of the paths in which the fund is ahead, by RAL and every fifth year, against each ETF |
+| `02_exit_taxes.png` | the same against MSCI World, before and after the taxes when paid out |
+| `03_final_values.png` | value after 30 years in euros of today, by RAL: median, mean, 25-75% and 5-95% of each plan |
+| `04_advantage_over_time.png` | the fund's value divided by the ETF's (MSCI World), year by year: median, 25-75% and 10-90% |
+| `05_overtaking.png` | share of the paths in which the ETF has overtaken the fund for good, year by year, and in which it never does |
+| `06_who_pays.png` | where the mean nominal value after 30 years comes from, at three RALs: the worker's net cost, the income tax saved, the employer, market gains net of costs, the yearly tax or stamp duty, the tax when paid out |
+| `07_risk_return.png` | median against the worst 5% after 30 years, in euros of today |
+| `08_values_over_time.png` | value year by year in euros of today, by RAL: median and 10-90% |
+| `09_lead_by_year.png` | share of the paths in which the fund is ahead, year by year, by RAL |
+
+`pension-vs-etf sensitivity` runs the simulation five times with the same paths, seed and
+batches: the base run, blocks of 6 and of 24 months, credit as government bonds, and the whole
+TER. It writes the share of the paths in which the fund is ahead after 30 years, net if paid
+out, to `output/sensitivity/paths<paths>-batch<batch>-seed<seed>/sensitivity.csv` and charts it
+for three RALs (`12_sensitivity.png`). Options: `--paths`, `--batch`, `--workers`, `--seed` and
+`--no-charts`.
 
 Limits: 26 years of history are resampled, so the future is assumed to look like 2001-2026; the
 rough proxies above; a fixed RAL and contribution; no tax brackets other than the national ones.
