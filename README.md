@@ -1,24 +1,28 @@
 # pension-vs-etf
 
-Is it better for an Italian resident to pay 5,300 euros a year into a negotiated pension fund,
+Is it better for an Italian employee to pay 5,300 euros a year into a negotiated pension fund,
 or into an ETF savings plan on MSCI World or MSCI ACWI? This repository holds the code that
-answers that question for Fon.Te., comparto Dinamico, with simulations from 2000 to today.
+answers that question for Fon.Te., comparto Dinamico, with Monte Carlo simulations of 30 years
+built on the market history from 2001 to today.
 
-**Status:** the archive reader, the list of series and the government bond ladders
-([Bond ladders](#bond-ladders)) work; the other models are planned (see [Plan](#plan)).
+**Status:** the government bond ladders ([Bond ladders](#bond-ladders)), the monthly history of
+the fund's new composition ([Composition history](#composition-history)) and the simulation of
+the two savings plans ([Accumulation simulation](#accumulation-simulation)) work. Paying out the
+savings is planned (see [Plan](#plan)).
 
 ## Questions
 
-- Rebuild the benchmark of Fon.Te. Dinamico, net of the fund's tax: the current one, in force
-  from November 2019, and the one of the new mandates tendered in July 2025, expected from
-  December 2026.
-- Build a daily series of the comparto, anchored to its official month-end quota values.
-- Simulate 5,300 euros a year from 2000, with Italian taxes on both sides:
-  - the pension fund: the deduction of the contributions from taxable income, the 20% tax on
-    the fund's yearly result (12.5% on government bonds), the 15% tax on the benefit that falls
-    to 9% after 35 years of membership, and the fund's costs;
-  - the ETF plan: its TER, the 26% tax on capital gains and the 0.2% stamp duty a year;
-  - results in nominal and real terms.
+- With the same net cost for the worker, which plan is worth more after 10, 20 and 30 years:
+  Fon.Te. Dinamico with the composition of its new mandates (call for managers of July 2025),
+  or an all-equity ETF on MSCI World or MSCI ACWI? How likely is each, for a gross salary (RAL)
+  from 30,000 to 150,000 euros a year?
+- If the ETF overtakes the fund, after how many years?
+- Italian taxes on both sides: the deduction of the contributions and the employer's
+  contribution, the yearly tax on the fund's result, the stamp duty on the ETF, and the taxes
+  due when the savings are paid out (26% on the ETF's gains, 15% to 9% on the fund's deducted
+  contributions). Results in nominal and real terms.
+- Later: how the savings are paid out (annuity, the 50% limit on a lump sum, early
+  redemptions), the severance pay (TFR), and the old benchmark of the comparto.
 
 ## Data
 
@@ -86,6 +90,9 @@ uv sync                                   # create .venv with numpy, pandas and 
 uv run pension-vs-etf check               # is every configured series in the archive?
 uv run pension-vs-etf --data-dir /path/to/market-historical-data/data check
 uv run pension-vs-etf bonds               # bond ladder indexes in output/bonds/, yearly returns
+uv run pension-vs-etf history             # monthly history of the composition in output/history/
+uv run pension-vs-etf simulate            # Monte Carlo simulation in output/simulation/
+uv run pension-vs-etf simulate --variant credit-as-government --block 24 --paths 20000
 uv run pytest                             # offline tests
 uv run ruff check .                       # lint (line length 100)
 ```
@@ -94,9 +101,13 @@ uv run ruff check .                       # lint (line length 100)
 
 ```
 config/series.csv          the series the models use, with their source and terms
+config/simulation.toml     contributions, taxes, costs and settings of the simulation
 src/pension_vs_etf/
   archive.py               finds the archive, reads `date,level` files, checks the series
   bonds.py                 returns of constant-maturity government bond ladders and the hedge
+  composition.py           monthly history of the fund's new composition and of the ETF indexes
+  contributions.py         yearly cash flows of both plans at the same net cost
+  simulation.py            the Monte Carlo simulation, its tables and charts
   cli.py                   the `pension-vs-etf` command
 tests/                     offline tests on invented values
 results/                   published results, each one committed on purpose
@@ -145,20 +156,91 @@ will compare the benchmark built from them with the returns that Fon.Te. publish
 ladder does not follow the changing duration of a real index, and the equal mix of Bund and BTP
 before 2004 is only a stand-in for the euro area.
 
+## Composition history
+
+`pension-vs-etf history` writes the monthly returns from 2001-01 to 2026-11 (`[history]` in
+`config/simulation.toml`) to `output/history/monthly.csv` and prints their calendar-year
+returns. Monthly returns compare the last values of two consecutive months. The fund holds the
+composition of the benchmark in the call for managers of July 2025, rebalanced every month:
+
+| Component | Weight | Built from | Taxed as government bonds |
+| --- | --- | --- | --- |
+| ICE BofA Euro Government (EG00) | 13.5% | the euro government ladder | yes |
+| ICE BofA Global ex-Euro Government, hedged (N0Q1) | 10% | the hedged US Treasury ladder (no other curve in the archive) | yes |
+| ICE BofA Euro Inflation-Linked Government (EG0I) | 5% | a euro ladder of 2-20 years, plus euro area inflation minus 2% a year | yes |
+| ICE BofA US EM External Sovereign, hedged (DGOV) | 2.5% | hedged Treasuries plus 0.40 times the excess return of MSCI Emerging Markets in dollars | yes |
+| ICE BofA US Corporate, hedged (C0A0) | 7.5% | hedged Treasuries plus 0.25 times the excess return of MSCI North America in local currency | no |
+| ICE BofA Euro Corporate (ER00) | 5% | a euro ladder of 2-10 years plus 0.12 times the excess return of MSCI Europe in local currency | no |
+| ICE BofA Global High Yield, hedged (HW00) | 1.5% | euro cash plus 0.45 times the excess return of MSCI North America in local currency | no |
+| MSCI North America, in euros and in local currency | 11% + 11% | the MSCI indexes, net total return; the local-currency sleeve hedged into euros (plus the hedge carry) | no |
+| MSCI Europe, in local currency | 18.5% | the MSCI index, net total return, with no hedge carry (see below) | no |
+| MSCI Emerging Markets and MSCI Pacific, in euros | 8.5% + 6% | the MSCI indexes, net total return | no |
+
+The ETFs follow MSCI World and MSCI ACWI, net total return in euros. Excess returns are over the
+short rates of the bond hedge, and inflation is the euro area HICP. The sleeves in local
+currency are held hedged into euros: North America earns the difference between the euro and the
+dollar short rates on top of its local return, like the hedged bonds; Europe gets none, because
+the archive has no short rates for the pound, the Swiss franc and the Nordic currencies (about
+half of the index).
+
+Limits: credit, high yield, emerging market debt and inflation-linked bonds (21.5%) have no
+data of their own; their proxies are rough and too mild in a crisis such as 2008. The variant
+`--variant credit-as-government` replaces them with the euro government ladder, taxed as
+government bonds, to measure how much they matter. The history starts in 2001 because MSCI Europe and North America in local
+currency start at the end of 2000.
+
+## Accumulation simulation
+
+`pension-vs-etf simulate` compares the two plans at the **same net cost for the worker**, for
+every RAL of `config/simulation.toml`:
+
+- The fund receives 5,300 euros a year: the employer pays 1.55% of the RAL (the share of the
+  commerce contract, as given by the user: check your own contract), the worker the rest,
+  which is deducted from taxable income. The ETF receives the worker's share minus the income
+  tax that the deduction saves. Taxable income is the RAL minus 9.19% of social security
+  contributions, taxed at the 2026 national rates (23% up to 28,000 euros, 33% up to 50,000,
+  43% above), without regional or municipal surcharges and without tax credits. The RAL and the
+  contribution stay constant; the severance pay (TFR) is left out on both sides.
+- Both plans receive one twelfth of their yearly amount at the start of every month.
+- The fund pays 0.17% a year on its assets and a fee of 22 euros a year out of the
+  contributions. At the end of every year it pays 20% on its result, with government bonds
+  taxed on 62.5% of what they actually earned (12.5% in effect), as in the fund's 2025
+  accounts. The tax is symmetric: a loss gives a tax credit,
+  as in the fund's accounts.
+- An ETF pays a TER of 0.20% a year and, at the end of every year, a stamp duty of 0.2% of its
+  value.
+- Net if paid out, at the end of every year: the ETF pays 26% on its gains, which the stamp
+  duty paid does not reduce (it is not a deductible cost); the fund pays 15%, minus 0.3 points
+  for every year of membership after the fifteenth (at least 9%), on the deducted contributions
+  (never on more than the fund is worth), since its returns were taxed every year. This assumes
+  a pension benefit; early redemptions and the 50% limit on a lump sum are not modelled.
+- Paths: 10,000 paths of 30 years, each made of blocks of 12 consecutive months drawn from the
+  history with wrap-around (a circular block bootstrap), with a fixed seed. Every path draws
+  whole months, so the fund, both ETFs and inflation always move as they did together. Real
+  values divide by the euro area prices of the same path.
+
+It writes to `output/simulation/<variant>-block<months>/`: the yearly flows of every RAL
+(`flows.csv`), the percentiles of every plan, measure and year in nominal and real terms
+(`percentiles.csv`), the share of the paths in which the fund is ahead of each ETF year by year
+(`fund_ahead.csv`), the year in which each ETF overtakes the fund for good (`overtaking.csv`, 0
+when it never does), and two charts. Options: `--paths`, `--block`, `--seed`, `--variant`
+(`credit-as-government`, or `fund-ter` for the whole 0.27% TER without the fixed fee), and
+`--deterministic` for one path at the average return of every series, as a check.
+
+Limits: 26 years of history are resampled, so the future is assumed to look like 2001-2026; the
+rough proxies above; a fixed RAL and contribution; no tax brackets other than the national ones.
+
 ## Plan
 
 1. **Bonds** (done, see [Bond ladders](#bond-ladders)): daily returns of constant-maturity
    government bond ladders from yields, and the hedge of the US ones into euros.
-2. **Benchmarks:** the current and the new benchmark of Fon.Te. Dinamico from these blocks and
-   the MSCI indexes, gross and net of the fund's tax, compared with the returns that the fund
-   publishes.
-3. **Fund model:** the comparto as its benchmark after tax and costs, calibrated on the
-   month-end quota values since 2008.
-4. **Daily series:** a daily proxy anchored to every official month-end value, available only
-   in `output/`.
-5. **Accumulation:** the savings plans of [Questions](#questions), with the tax rules of each
-   year.
-6. **Report:** summary tables and charts for `results/`.
+2. **Composition history** (done, see [Composition history](#composition-history)): monthly
+   returns of the new composition of the Dinamico and of the ETF indexes, from 2001.
+3. **Accumulation** (done, see [Accumulation simulation](#accumulation-simulation)): Monte
+   Carlo simulation of both plans over 30 years, at the same net cost.
+4. **Paying out:** annuity and lump sum, the 50% limit, early redemptions, the TFR.
+5. **Later:** the old benchmark of the comparto and a daily series anchored to its official
+   month-end values; summary tables and charts for `results/`.
 
 ## Licence
 

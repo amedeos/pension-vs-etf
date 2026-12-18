@@ -7,6 +7,7 @@ msci_north_america_netr_eur,msci/DAILY/NETR/EUR/DEVELOPED-MARKETS-DM/REGION/NONE
 msci_north_america_netr_loc,msci/DAILY/NETR/LOC/DEVELOPED-MARKETS-DM/REGION/NONE/NONE/STANDARD-LARGE-MID-CAP/NORTH-AMERICA_990200.csv,MSCI,personal,"MSCI North America, net total return in local currency"
 msci_europe_netr_loc,msci/DAILY/NETR/LOC/DEVELOPED-MARKETS-DM/REGION/NONE/NONE/STANDARD-LARGE-MID-CAP/EUROPE_990500.csv,MSCI,personal,"MSCI Europe, net total return in local currency"
 msci_emerging_markets_netr_eur,msci/DAILY/NETR/EUR/EMERGING-MARKETS-EM/REGION/NONE/NONE/STANDARD-LARGE-MID-CAP/EM-EMERGING-MARKETS_891800.csv,MSCI,personal,"MSCI Emerging Markets, net total return in euros"
+msci_emerging_markets_netr_usd,msci/DAILY/NETR/USD/EMERGING-MARKETS-EM/REGION/NONE/NONE/STANDARD-LARGE-MID-CAP/EM-EMERGING-MARKETS_891800.csv,MSCI,personal,"MSCI Emerging Markets, net total return in US dollars"
 msci_pacific_netr_eur,msci/DAILY/NETR/EUR/DEVELOPED-MARKETS-DM/REGION/NONE/NONE/STANDARD-LARGE-MID-CAP/PACIFIC_990800.csv,MSCI,personal,"MSCI Pacific, net total return in euros"
 fonte_dinamico_quota,fpn/FONTE/MONTHLY/NAV/EUR/DINAMICO.csv,Fon.Te.,personal,"Fon.Te. comparto Dinamico, month-end quota value"
 ecb_yield_curve_2y,ecb/DAILY/YC/ALL/SR_2Y.csv,ECB,open,"Euro area government yield curve, all issuers, 2 years"
