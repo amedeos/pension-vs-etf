@@ -39,7 +39,10 @@ uv run pension-vs-etf simulate            # Monte Carlo simulation (`--help` for
 - `src/pension_vs_etf/contributions.py`: yearly cash flows of the fund and of the ETF at the
   same net cost for the worker (employer's share, income tax saved by the deduction).
 - `src/pension_vs_etf/simulation.py`: parameters from `config/simulation.toml`, the circular
-  block bootstrap, the two plans (costs, taxes, net value if paid out), tables and charts.
+  block bootstrap drawn in batches on several processes, the two plans (costs, taxes, net value
+  if paid out), tables and charts. A batch must stay a module-level function of plain
+  arguments, so that worker processes (started with forkserver, or spawn on Windows, never
+  fork) can run it.
 - `src/pension_vs_etf/cli.py`: the `pension-vs-etf` command, one sub-command per task.
 - `config/series.csv`: hand-maintained list of the series the models use, with their path in
   the archive, their source and their use (`open` or `personal`).

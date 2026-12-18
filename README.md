@@ -93,6 +93,7 @@ uv run pension-vs-etf bonds               # bond ladder indexes in output/bonds/
 uv run pension-vs-etf history             # monthly history of the composition in output/history/
 uv run pension-vs-etf simulate            # Monte Carlo simulation in output/simulation/
 uv run pension-vs-etf simulate --variant credit-as-government --block 24 --paths 20000
+uv run pension-vs-etf simulate --paths 1000000 --workers 6   # one million paths on six cores
 uv run pytest                             # offline tests
 uv run ruff check .                       # lint (line length 100)
 ```
@@ -214,16 +215,29 @@ every RAL of `config/simulation.toml`:
   for every year of membership after the fifteenth (at least 9%), on the deducted contributions
   (never on more than the fund is worth), since its returns were taxed every year. This assumes
   a pension benefit; early redemptions and the 50% limit on a lump sum are not modelled.
-- Paths: 10,000 paths of 30 years, each made of blocks of 12 consecutive months drawn from the
-  history with wrap-around (a circular block bootstrap), with a fixed seed. Every path draws
-  whole months, so the fund, both ETFs and inflation always move as they did together. Real
-  values divide by the euro area prices of the same path.
+- Paths: 10,000 paths of 30 years by default, each made of blocks of 12 consecutive months
+  drawn from the history with wrap-around (a circular block bootstrap), with a fixed seed. Every
+  path draws whole months, so the fund, both ETFs and inflation always move as they did
+  together. Real values divide by the euro area prices of the same path.
+- Batches and cores: the paths are drawn in batches of 10,000 (`batch_paths`, `--batch`), each
+  with its own random stream spawned from the seed, on all the cores available to the process
+  (`--workers`; in a container, its CPU quota). Workers start with forkserver (spawn on
+  Windows), never with fork. A result depends on the seed, the number of paths and the batch
+  size, not on the number of cores. Memory: about 0.3 GB per core at the default batch, plus
+  about 1.7 GB per million paths in the main process for the year-end values. One million paths
+  take about 16 seconds on six cores and 4 GB in all (measured in December 2026); ten million
+  would need about 25 GB. When memory runs out, the system usually stops the main process, the
+  largest one; its workers then stop by themselves within a second.
 
-It writes to `output/simulation/<variant>-block<months>/`: the yearly flows of every RAL
+It writes to `output/simulation/<variant>-block<months>-paths<paths>-batch<batch>-seed<seed>/`
+(or `<variant>-deterministic/`): the settings of the run (`settings.json`), the yearly flows of
+every RAL
 (`flows.csv`), the percentiles of every plan, measure and year in nominal and real terms
 (`percentiles.csv`), the share of the paths in which the fund is ahead of each ETF year by year
 (`fund_ahead.csv`), the year in which each ETF overtakes the fund for good (`overtaking.csv`, 0
-when it never does), and two charts. Options: `--paths`, `--block`, `--seed`, `--variant`
+when it never does), and two charts, and it prints the time and the peak memory of the main
+process and of the largest worker. Options: `--paths`, `--batch`, `--workers`, `--block`,
+`--seed`, `--variant`
 (`credit-as-government`, or `fund-ter` for the whole 0.27% TER without the fixed fee), and
 `--deterministic` for one path at the average return of every series, as a check.
 
