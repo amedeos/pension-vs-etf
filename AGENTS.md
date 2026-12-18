@@ -23,6 +23,7 @@ uv run pension-vs-etf --data-dir <archive>/data check
 uv run pension-vs-etf bonds               # bond ladder indexes in output/bonds/
 uv run pension-vs-etf history             # monthly history of the composition
 uv run pension-vs-etf simulate            # Monte Carlo simulation (`--help` for the options)
+uv run pension-vs-etf sensitivity         # the simulation with other assumptions
 ```
 
 ## Code map
@@ -40,9 +41,13 @@ uv run pension-vs-etf simulate            # Monte Carlo simulation (`--help` for
   same net cost for the worker (employer's share, income tax saved by the deduction).
 - `src/pension_vs_etf/simulation.py`: parameters from `config/simulation.toml`, the circular
   block bootstrap drawn in batches on several processes, the two plans (costs, taxes, net value
-  if paid out), tables and charts. A batch must stay a module-level function of plain
-  arguments, so that worker processes (started with forkserver, or spawn on Windows, never
-  fork) can run it.
+  if paid out, yearly tax and stamp duty paid) and the tables. A batch must stay a module-level
+  function of plain arguments, so that worker processes (started with forkserver, or spawn on
+  Windows, never fork) can run it.
+- `src/pension_vs_etf/charts.py`: the numbered charts of a simulation (01-09), of the history
+  (10-11) and of the sensitivity runs (12), with matplotlib only.
+- `src/pension_vs_etf/output.py`: `write_csv`, which every CSV goes through, so that numbers
+  never use an exponent.
 - `src/pension_vs_etf/cli.py`: the `pension-vs-etf` command, one sub-command per task.
 - `config/series.csv`: hand-maintained list of the series the models use, with their path in
   the archive, their source and their use (`open` or `personal`).
