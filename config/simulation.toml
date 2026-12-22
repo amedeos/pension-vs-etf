@@ -23,8 +23,8 @@ benefit_tax_step = 0.003      # reduction for every year of membership after ben
 benefit_tax_after = 15
 
 [etf]
-ter_world = 0.0020
-ter_acwi = 0.0020
+ter_world = 0.0015
+ter_acwi = 0.0015
 stamp_duty = 0.002            # yearly, on the value
 gains_tax = 0.26              # on the gains, when sold
 

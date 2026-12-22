@@ -220,7 +220,7 @@ every RAL of `config/simulation.toml`:
   taxed on 62.5% of what they actually earned (12.5% in effect), as in the fund's 2025
   accounts. The tax is symmetric: a loss gives a tax credit,
   as in the fund's accounts.
-- An ETF pays a TER of 0.20% a year and, at the end of every year, a stamp duty of 0.2% of its
+- An ETF pays a TER of 0.15% a year and, at the end of every year, a stamp duty of 0.2% of its
   value.
 - Net if paid out, at the end of every year: the ETF pays 26% on its gains, which the stamp
   duty paid does not reduce (it is not a deductible cost); the fund pays 15%, minus 0.3 points
