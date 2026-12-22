@@ -183,6 +183,77 @@ def test_parameters_that_cannot_give_a_result_are_refused(tmp_path):
         simulation.load_parameters(broken)
 
 
+@pytest.mark.parametrize("old, new, name", [
+    ("ter_world = 0.0015", "ter_world = 0.15", "ter_world"),  # 0.15% written as a percentage
+    ("ter_acwi = 0.0015", "ter_acwi = -0.0015", "ter_acwi"),
+    ("stamp_duty = 0.002 ", "stamp_duty = 0.2 ", "stamp_duty"),
+    ("management_cost = 0.0017", "management_cost = nan", "management_cost"),
+    ("fund_ter_management_cost = 0.0027", "fund_ter_management_cost = 0.27",
+     "fund_ter_management_cost"),
+    ("benefit_tax_step = 0.003", "benefit_tax_step = 0.3", "benefit_tax_step"),
+    ("gains_tax = 0.26", "gains_tax = 26", "gains_tax"),
+    ("employer_rate = 0.0155", "employer_rate = 1.55", "employer_rate"),
+    ("[50000, 0.33]", "[50000, 33]", "income tax brackets"),
+])
+def test_rates_that_are_not_fractions_are_refused(tmp_path, old, new, name):
+    text = REPOSITORY_PARAMETERS.read_text()
+    assert text.count(old) == 1
+    path = tmp_path / "simulation.toml"
+    path.write_text(text.replace(old, new))
+    with pytest.raises(ValueError, match=f"{name} is .* must be a fraction"):
+        simulation.load_parameters(path)
+
+
+def test_free_plans_and_full_shares_are_accepted():
+    parameters = replace(simulation.Parameters(), etf=FREE_ETF,
+                         fund=replace(FREE, government_taxable_share=1.0))
+    assert simulation.check(parameters) is parameters
+
+
+def test_a_bracket_without_a_limit_is_refused_unless_it_is_the_last(tmp_path):
+    path = tmp_path / "simulation.toml"
+    path.write_text(REPOSITORY_PARAMETERS.read_text().replace("[50000, 0.33]", "[inf, 0.33]"))
+    with pytest.raises(ValueError, match="only the last bracket"):
+        simulation.load_parameters(path)
+
+
+def test_the_history_months_may_be_toml_dates(tmp_path):
+    path = tmp_path / "simulation.toml"
+    path.write_text(REPOSITORY_PARAMETERS.read_text().replace('start = "2001-01"',
+                                                              "start = 2001-01-01"))
+    assert simulation.load_parameters(path) == simulation.load_parameters(REPOSITORY_PARAMETERS)
+
+
+def tag(run=None, workers=1, data=None, **changes):
+    """The tag of a run with the default parameters, invented returns and some changes."""
+    parameters = replace(simulation.Parameters(), **changes)
+    return cli.run_tag(cli.run_settings(run or {"variant": "base", "deterministic": False},
+                                        parameters, workers,
+                                        small_history() if data is None else data))
+
+
+def test_the_folder_of_a_run_tells_its_parameters_apart():
+    assert tag().startswith("ter0.15-") and tag() == tag(workers=6)
+    other_ters = {"world": 0.0012, "acwi": 0.002}
+    assert tag(etf=simulation.Etf(ter=other_ters)).startswith("ter0.12-0.2-")
+    changes = [{}, {"etf": simulation.Etf(stamp_duty=0.001)},
+               {"fund": simulation.Fund(management_cost=0.002)}, {"ral": (30_000.0,)},
+               {"rules": replace(simulation.Parameters().rules, employer_rate=0.02)},
+               {"years": 20}, {"paths": 20}, {"seed": 1}]
+    assert len({tag(**change) for change in changes}) == len(changes)
+    one = {"variant": "base", "deterministic": True}
+    assert tag(one) == tag(one, paths=20, batch_paths=7, block_months=3, seed=1) != tag()
+    assert tag(one) != tag(one, years=20)
+
+
+def test_the_folder_of_a_run_tells_its_data_apart():
+    revised = small_history()
+    revised.iloc[3, 0] += 0.0001
+    assert tag(data=revised) != tag()
+    assert tag(data=small_history().iloc[1:]) != tag()
+    assert tag(data=small_history() * (1 + 1e-14)) == tag()  # rounding is not a revision
+
+
 def test_batches_cover_every_path_once():
     assert simulation.batch_sizes(10, 3) == [3, 3, 3, 1]
     assert simulation.batch_sizes(9, 3) == [3, 3, 3]
@@ -280,6 +351,13 @@ def small_parameters(tmp_path):
     return path
 
 
+def only_folder(parent: Path, name: str) -> Path:
+    """The only folder of a run whose name starts with `name`, whatever its fingerprint."""
+    found = list(parent.glob(f"{name}-ter*"))
+    assert len(found) == 1, found
+    return found[0]
+
+
 def test_the_commands_run_on_an_invented_archive(tmp_path, capsys):
     root, config = invented_archive(tmp_path)
     parameters = small_parameters(tmp_path)
@@ -291,7 +369,8 @@ def test_the_commands_run_on_an_invented_archive(tmp_path, capsys):
     assert cli.main([*common, "simulate", "--parameters", str(parameters), "--output",
                      str(output), "--variant", "credit-as-government", "--workers", "2",
                      "--batch", "7"]) == 0
-    folder = output / "simulation" / "credit-as-government-block3-paths20-batch7-seed20261218"
+    folder = only_folder(output / "simulation",
+                         "credit-as-government-block3-paths20-batch7-seed20261218")
     for name in ("flows.csv", "percentiles.csv", "fund_ahead.csv", "overtaking.csv",
                  "settings.json"):
         assert (folder / name).exists(), name
@@ -311,26 +390,34 @@ def test_the_commands_run_on_an_invented_archive(tmp_path, capsys):
         assert cli.main([*common, "simulate", "--parameters", str(parameters), "--output",
                          str(output), "--deterministic", "--no-charts",
                          "--variant", variant]) == 0
-        assert (output / "simulation" / f"{variant}-deterministic" / "flows.csv").exists()
+        assert (only_folder(output / "simulation", f"{variant}-deterministic")
+                / "flows.csv").exists()
     assert cli.main([*common, "simulate", "--parameters", str(parameters), "--output",
                      str(output), "--deterministic"]) == 0
-    assert (output / "simulation" / "base-deterministic" / "charts" / "01_decision_matrix.png"
-            ).exists()
+    deterministic = only_folder(output / "simulation", "base-deterministic")
+    assert (deterministic / "charts" / "01_decision_matrix.png").exists()
     assert cli.main([*common, "sensitivity", "--parameters", str(parameters), "--output",
                      str(output), "--workers", "1"]) == 0
-    folder = output / "sensitivity" / "paths20-batch20-seed20261218"
+    folder = only_folder(output / "sensitivity", "paths20-batch20-seed20261218")
+    settings = json.loads((folder / "settings.json").read_text(), parse_constant=pytest.fail)
+    assert settings["etf"]["ter"] == {"world": 0.0015, "acwi": 0.0015}
+    assert [run["label"] for run in settings["runs"]] == [
+        label for label, _, _ in cli.SENSITIVITY]
+    assert settings["runs"][1]["block_months"] == 6
     frame = pd.read_csv(folder / "sensitivity.csv")
     assert list(dict.fromkeys(frame["variant"])) == [label for label, _, _ in cli.SENSITIVITY]
     assert frame["block_months"].tolist()[:3] == [3, 3, 3]
     assert set(frame.loc[frame.variant == "blocks of 24 months", "block_months"]) == {24}
     assert len(frame) == len(cli.SENSITIVITY) * 2 * len(simulation.load_parameters(parameters).ral)
     assert (folder / "12_sensitivity.png").exists()
-    base = pd.read_csv(output / "simulation" / "base-deterministic" / "flows.csv")
+    base = pd.read_csv(deterministic / "flows.csv")
     assert len(base) == len(frame["ral"].unique())
     for path in output.rglob("*.csv"):
         assert not EXPONENT.search(path.read_text()), path
+    numbers = []  # only the numbers: a fingerprint may hold "2e6"
     for path in output.rglob("settings.json"):
-        assert not EXPONENT.search(path.read_text()), path
+        json.loads(path.read_text(), parse_float=numbers.append)
+    assert numbers and not any(EXPONENT.search(number) for number in numbers)
     assert cli.main([*common, "simulate", "--parameters", str(parameters), "--output",
                      str(output), "--paths", "0"]) == 2
     assert "paths must be at least 1" in capsys.readouterr().err

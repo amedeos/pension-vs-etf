@@ -48,6 +48,12 @@ def test_the_archive_reader_accepts_exponents(tmp_path):
     assert series.tolist() == [0.0001, 6e-06, -2.1e-19]
 
 
+@pytest.mark.parametrize("value, text", [(0.0015, "0.15"), (0.0017, "0.17"), (0.002, "0.2"),
+                                         (0.0, "0"), (0.01, "1")])
+def test_percentages_have_no_rounding_noise(value, text):
+    assert output.percent(value) == text
+
+
 def test_json_has_plain_numbers_and_the_layout_of_json_dumps():
     value = {"ter": 0.00005, "ral": [30000.0, 40000.0], "years": 30, "nested": {"on": True,
              "none": None, "name": "base", "empty": [], "map": {}}, "big": 1e17}

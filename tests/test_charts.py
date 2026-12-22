@@ -72,3 +72,14 @@ def test_the_footnote_tells_a_deterministic_run_from_a_random_one(result):
     assert charts.subtitle(result, "base", history).startswith("30 paths of 7 years in blocks")
     one = charts.subtitle(result, "base", history, deterministic=True)
     assert one.startswith("One path of 7 years at the average return") and "seed" not in one
+
+
+def test_the_footnote_gives_the_costs(result):
+    text = charts.subtitle(result, "base", ("2001-01", "2002-12"))
+    assert ("Yearly costs: ETFs 0.15%, plus a stamp duty of 0.2%; fund 0.17% and 22 euros."
+            in text)
+    parameters = replace(simulation.with_fund_ter(result.parameters),
+                         etf=simulation.Etf(ter={"world": 0.0012, "acwi": 0.002}))
+    assert charts.costs_text(parameters) == (
+        "Yearly costs: ETF MSCI World 0.12%, ETF MSCI ACWI 0.2%, plus a stamp duty of 0.2%; "
+        "fund 0.27%.")

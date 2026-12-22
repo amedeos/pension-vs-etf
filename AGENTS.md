@@ -6,10 +6,11 @@ Guidance for AI coding agents, and for people, working in this repository.
 ## Purpose
 
 This repository compares an Italian negotiated pension fund, Fon.Te. comparto Dinamico, with
-ETF savings plans on MSCI World and MSCI ACWI, for a saver resident in Italy. It rebuilds the
-fund's benchmarks, builds a daily series of the comparto and simulates the accumulation of
-5,300 euros a year from 2000, with the Italian taxes on both sides. The code is public; the
-data come from the private archive `market-historical-data`, read locally. `README.md` explains
+ETF savings plans on MSCI World and MSCI ACWI, for a saver resident in Italy. It builds the
+monthly history of the fund's new composition from 2001 and draws random paths of 30 years from
+it (a Monte Carlo simulation), in which 5,300 euros a year go into the fund and the same net
+cost goes into an ETF, with the Italian taxes on both sides. The code is public; the data come
+from the private archive `market-historical-data`, read locally. `README.md` explains
 the questions, the data, the publishing rules and the plan.
 
 ## Commands
