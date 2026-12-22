@@ -137,6 +137,7 @@ def test_the_repository_parameters_load():
     assert parameters.rules.contribution == 5300
     assert parameters.rules.brackets[-1] == (float("inf"), 0.43)
     assert parameters.ral[-1] == 150_000
+    assert parameters.etf == simulation.Etf()  # the defaults in the code match the file
     assert simulation.with_fund_ter(parameters).fund.membership_fee == 0
 
 
@@ -263,7 +264,7 @@ def test_a_deterministic_run_uses_the_geometric_means():
     parameters = replace(simulation.Parameters(), years=2, ral=(40_000.0,))
     result = simulation.run(history, parameters, 0.31, deterministic=True)
     assert result.prices[0].tolist() == pytest.approx([1.002 ** 12, 1.002 ** 24])
-    expected = simulation.etf_plan(np.full((1, 24), 0.005), 0.002, simulation.Etf())
+    expected = simulation.etf_plan(np.full((1, 24), 0.005), 0.0015, simulation.Etf())
     assert result.etf_per_euro["world"]["gross"] == pytest.approx(expected["gross"])
     assert result.fund["gross"].shape == (1, 2)
 

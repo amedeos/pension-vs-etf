@@ -69,7 +69,7 @@ class Fund:
 
 @dataclass(frozen=True)
 class Etf:
-    ter: dict[str, float] = field(default_factory=lambda: {"world": 0.002, "acwi": 0.002})
+    ter: dict[str, float] = field(default_factory=lambda: {"world": 0.0015, "acwi": 0.0015})
     stamp_duty: float = 0.002
     gains_tax: float = 0.26
 
