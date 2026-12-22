@@ -23,7 +23,7 @@ value, their net value and their percentiles are proportional to it.
 The paths are drawn in batches, each with its own random stream spawned from the seed, and the
 batches can run on several cores. A result depends on the seed, the number of paths and the batch
 size, never on the number of cores; memory grows with the batch size times the cores, plus the
-year-end values of every path (about 1.7 GB per million paths).
+year-end values of every path (about 2.4 GB per million paths).
 """
 
 from __future__ import annotations
@@ -47,6 +47,7 @@ from pension_vs_etf import contributions
 DEFAULT_PARAMETERS = Path("config", "simulation.toml")
 ETFS = ("world", "acwi")
 MEASURES = ("gross", "net")
+MAX_YEARLY_COST = 0.03  # above any cost of these plans; 0.15 meant as 0.15% must not pass
 
 
 @dataclass(frozen=True)
@@ -92,8 +93,33 @@ class Parameters:
     fund_ter_management_cost: float = 0.0027
 
 
+def _check_rates(parameters: Parameters) -> None:
+    """Refuse rates that are not fractions, such as a TER of 0.15 meant as 0.15%, which would
+    charge 15% a year. The names are those of the parameters file."""
+    rules, fund, etf = parameters.rules, parameters.fund, parameters.etf
+    yearly = {**{f"ter_{name}": ter for name, ter in etf.ter.items()},
+              "stamp_duty": etf.stamp_duty, "management_cost": fund.management_cost,
+              "fund_ter_management_cost": parameters.fund_ter_management_cost,
+              "benefit_tax_step": fund.benefit_tax_step}
+    for name, value in yearly.items():
+        if not 0 <= value < MAX_YEARLY_COST:
+            raise ValueError(f"{name} is {value}, but it must be a fraction from 0 to less than "
+                             f"{MAX_YEARLY_COST} (write 0.15% as 0.0015)")
+    shares = [("employer_rate", rules.employer_rate),
+              ("social_security_rate", rules.social_security_rate),
+              *(("a rate of the income tax brackets", rate) for _, rate in rules.brackets),
+              ("tax_rate", fund.tax_rate),
+              ("government_taxable_share", fund.government_taxable_share),
+              ("benefit_tax_max", fund.benefit_tax_max),
+              ("benefit_tax_min", fund.benefit_tax_min), ("gains_tax", etf.gains_tax)]
+    for name, value in shares:
+        if not 0 <= value <= 1:
+            raise ValueError(f"{name} is {value}, but it must be a fraction from 0 to 1 "
+                             "(write 26% as 0.26)")
+
+
 def check(parameters: Parameters) -> Parameters:
-    """Refuse settings that cannot give a result."""
+    """Refuse settings that cannot give a result, or that would give a wrong one."""
     for name in ("years", "paths", "batch_paths", "block_months"):
         if getattr(parameters, name) < 1:
             raise ValueError(f"{name} must be at least 1")
@@ -101,6 +127,7 @@ def check(parameters: Parameters) -> Parameters:
         raise ValueError("the RAL grid is empty")
     if len(set(parameters.ral)) < len(parameters.ral):
         raise ValueError("the RAL grid lists a value more than once")
+    _check_rates(parameters)
     return parameters
 
 
@@ -111,6 +138,11 @@ def load_parameters(path: Path = DEFAULT_PARAMETERS) -> Parameters:
         return check(_parameters(data))
     except (KeyError, TypeError) as exc:
         raise ValueError(f"{path}: missing or invalid parameter: {exc}") from exc
+
+
+def _month(value) -> str:
+    """A month of the parameters file as 'YYYY-MM', also when it is a TOML date."""
+    return str(pd.Period(str(value), freq="M"))
 
 
 def _parameters(data: dict) -> Parameters:
@@ -128,7 +160,8 @@ def _parameters(data: dict) -> Parameters:
                      for key, value in fund.items()}),
         etf=Etf(ter={name: float(etf[f"ter_{name}"]) for name in ETFS},
                 stamp_duty=float(etf["stamp_duty"]), gains_tax=float(etf["gains_tax"])),
-        history_start=data["history"]["start"], history_end=data["history"]["end"],
+        history_start=_month(data["history"]["start"]),
+        history_end=_month(data["history"]["end"]),
         years=int(simulation["years"]), paths=int(simulation["paths"]),
         batch_paths=int(simulation.get("batch_paths", Parameters.batch_paths)),
         block_months=int(simulation["block_months"]), seed=int(simulation["seed"]),

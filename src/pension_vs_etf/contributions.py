@@ -33,6 +33,8 @@ class Rules:
         limits = [limit for limit, _ in self.brackets]
         if not self.brackets or limits != sorted(limits) or limits[-1] != math.inf:
             raise ValueError("the brackets must be sorted and the last one must have no limit")
+        if not all(math.isfinite(limit) for limit in limits[:-1]):
+            raise ValueError("only the last bracket may have no limit: its rate is top_rate")
 
 
 @dataclass(frozen=True)

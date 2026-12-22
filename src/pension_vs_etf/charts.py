@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from pension_vs_etf import simulation
+from pension_vs_etf import output, simulation
 
 COLORS = {"fund": "#2c3e50", "world": "#27ae60", "acwi": "#e67e22", "inflation": "#95a5a6"}
 LABELS = {"fund": "Fon.Te. Dinamico", "world": "ETF MSCI World", "acwi": "ETF MSCI ACWI",
@@ -76,6 +76,18 @@ def horizons(years: int) -> list[int]:
     return marks if marks and marks[-1] == years else [*marks, years]
 
 
+def costs_text(parameters: simulation.Parameters) -> str:
+    """The yearly costs of the plans, for the note of a chart."""
+    etf, fund = parameters.etf, parameters.fund
+    ters = {name: f"{output.percent(ter)}%" for name, ter in etf.ter.items()}
+    same = len(set(ters.values())) == 1
+    ter = (f"ETFs {next(iter(ters.values()))}" if same
+           else ", ".join(f"{LABELS[name]} {value}" for name, value in ters.items()))
+    fee = f" and {output.format_number(fund.membership_fee)} euros" if fund.membership_fee else ""
+    return (f"Yearly costs: {ter}, plus a stamp duty of {output.percent(etf.stamp_duty)}%; fund "
+            f"{output.percent(fund.management_cost)}%{fee}.")
+
+
 def subtitle(result: simulation.Result, variant: str, history: tuple[str, str],
              deterministic: bool = False) -> str:
     p = result.parameters
@@ -83,8 +95,8 @@ def subtitle(result: simulation.Result, variant: str, history: tuple[str, str],
              f"{history[0]}..{history[1]}; variant {variant}." if deterministic
              else f"{p.paths:,} paths of {p.years} years in blocks of {p.block_months} months "
                   f"drawn from {history[0]}..{history[1]}; variant {variant}; seed {p.seed}.")
-    return (f"{drawn} Fund: the new composition of Fon.Te. Dinamico (call for managers of July "
-            f"2025). A simulation on the past, not a forecast.")
+    return (f"{drawn} {costs_text(p)} Fund: the new composition of Fon.Te. Dinamico (call for "
+            "managers of July 2025). A simulation on the past, not a forecast.")
 
 
 def share_text(value: float) -> str:

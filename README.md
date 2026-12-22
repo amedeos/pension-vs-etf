@@ -242,8 +242,13 @@ every RAL of `config/simulation.toml`:
   December 2026); ten million would need about 32 GB. When memory runs out, the system usually stops the main process, the
   largest one; its workers then stop by themselves within a second.
 
-It writes to `output/simulation/<variant>-block<months>-paths<paths>-batch<batch>-seed<seed>/`
-(or `<variant>-deterministic/`): the settings of the run (`settings.json`), the yearly flows of
+It writes to
+`output/simulation/<variant>-block<months>-paths<paths>-batch<batch>-seed<seed>-<tag>/` (or
+`<variant>-deterministic-<tag>/`). The tag holds the TER of the ETFs in percent and a
+fingerprint of the parameters and of the monthly returns the paths are drawn from, for example
+`ter0.15-1a2b3c4d`: a run with another cost, tax or RAL, or after a revision of the archive,
+never overwrites this one, while the same run on another number of cores gives the same folder.
+A change of the code is not part of the tag. The folder holds the settings of the run (`settings.json`), the yearly flows of
 every RAL
 (`flows.csv`), the percentiles of every plan, measure and year in nominal and real terms
 (`percentiles.csv`), the share of the paths in which the fund is ahead of each ETF year by year
@@ -254,8 +259,11 @@ main process and of the largest worker. Options: `--paths`, `--batch`, `--worker
 the fixed fee), `--deterministic` for one path at the average return of every series, as a
 check, and `--no-charts`.
 
+Every rate in the parameters file is a fraction: 0.15% is `0.0015`. A yearly cost of 3% or more,
+or a tax rate above 1, is refused.
+
 The charts, in `charts/` (net if paid out unless stated; values in euros of today divide by the
-prices of the same path):
+prices of the same path); the note at the bottom gives the costs of the run:
 
 | File | What it shows |
 | --- | --- |
@@ -272,8 +280,9 @@ prices of the same path):
 `pension-vs-etf sensitivity` runs the simulation five times with the same paths, seed and
 batches: the base run, blocks of 6 and of 24 months, credit as government bonds, and the whole
 TER. It writes the share of the paths in which the fund is ahead after 30 years, net if paid
-out, to `output/sensitivity/paths<paths>-batch<batch>-seed<seed>/sensitivity.csv` and charts it
-for three RALs (`12_sensitivity.png`). Options: `--paths`, `--batch`, `--workers`, `--seed` and
+out, to `output/sensitivity/paths<paths>-batch<batch>-seed<seed>-<tag>/sensitivity.csv`, with
+the settings in `settings.json` beside it, and charts it for three RALs
+(`12_sensitivity.png`). Options: `--paths`, `--batch`, `--workers`, `--seed` and
 `--no-charts`.
 
 Limits: 26 years of history are resampled, so the future is assumed to look like 2001-2026; the

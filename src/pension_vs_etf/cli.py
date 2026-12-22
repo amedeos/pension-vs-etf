@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import sys
 import time
 from concurrent.futures.process import BrokenProcessPool
@@ -104,16 +105,43 @@ def history_command(args: argparse.Namespace) -> int:
 VARIANTS = ("base", "credit-as-government", "fund-ter")
 
 
-def run_settings(args: argparse.Namespace, parameters: simulation.Parameters, workers: int,
-                 table: pd.DataFrame) -> dict:
-    """The settings of a run, as strict JSON: the income tax brackets as in the parameters
-    file, finite limits plus the top rate."""
+def _fingerprint(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:8]
+
+
+def _months(table: pd.DataFrame) -> tuple[str, str]:
+    """The first and the last month of a monthly table."""
+    return f"{table.index[0]:%Y-%m}", f"{table.index[-1]:%Y-%m}"
+
+
+def run_settings(run: dict, parameters: simulation.Parameters, workers: int,
+                 components: pd.DataFrame) -> dict:
+    """The settings of a run, as strict JSON: what tells this `run` from the others of the same
+    command, the months and a fingerprint of the monthly returns it draws from, then the
+    parameters, with the income tax brackets as in the parameters file, finite limits plus the
+    top rate. The fingerprint changes when a series of the archive is revised or replaced; it
+    ignores differences below 1e-10, which come from rounding."""
     values = dataclasses.asdict(parameters)
     brackets = values["rules"].pop("brackets")
     values["rules"]["brackets"] = [list(bracket) for bracket in brackets[:-1]]
     values["rules"]["top_rate"] = brackets[-1][1]
-    return {"variant": args.variant, "deterministic": args.deterministic, "workers": workers,
-            "history": [f"{table.index[0]:%Y-%m}", f"{table.index[-1]:%Y-%m}"], **values}
+    data = _fingerprint((components.round(10) + 0.0).to_csv())
+    return {**run, "workers": workers, "history": list(_months(components)), "data": data,
+            **values}
+
+
+def run_tag(settings: dict) -> str:
+    """The end of the name of a run's folder: the TER of the ETFs in percent (one number when
+    they share it) and a fingerprint of the settings, data included, so that runs with other
+    parameters or other data never share a folder. Left out is what cannot change the result:
+    the number of workers and, when the run is deterministic, what only drives the random
+    paths."""
+    ignored = {"workers"}
+    if settings.get("deterministic"):
+        ignored |= {"paths", "batch_paths", "block_months", "seed"}
+    kept = {key: value for key, value in settings.items() if key not in ignored}
+    ters = dict.fromkeys(output.percent(ter) for ter in settings["etf"]["ter"].values())
+    return f"ter{'-'.join(ters)}-{_fingerprint(output.json_text(kept))}"
 
 
 def _settings(args: argparse.Namespace) -> tuple[simulation.Parameters, int]:
@@ -162,13 +190,17 @@ def simulate_command(args: argparse.Namespace) -> int:
         return 2
     started = time.perf_counter()
     parameters, workers = _settings(args)
-    table, parameters, result = _run(_history(args, parameters, root), parameters, args.variant,
-                                     workers, args.deterministic)
+    components = _history(args, parameters, root)
+    table, parameters, result = _run(components, parameters, args.variant, workers,
+                                     args.deterministic)
     name = (f"{args.variant}-deterministic" if args.deterministic
             else f"{args.variant}-block{parameters.block_months}-paths{parameters.paths}"
                  f"-batch{parameters.batch_paths}-seed{parameters.seed}")
-    folder = args.output / "simulation" / name
-    output.write_json(run_settings(args, parameters, workers, table), folder / "settings.json")
+    history = _months(table)
+    settings = run_settings({"variant": args.variant, "deterministic": args.deterministic},
+                            parameters, workers, components)
+    folder = args.output / "simulation" / f"{name}-{run_tag(settings)}"
+    output.write_json(settings, folder / "settings.json")
     tables = {
         "flows.csv": simulation.flows_table(result),
         "percentiles.csv": simulation.percentile_table(result),
@@ -177,7 +209,6 @@ def simulate_command(args: argparse.Namespace) -> int:
     }
     for file_name, frame in tables.items():
         output.write_csv(frame, folder / file_name, index=False)
-    history = (f"{table.index[0]:%Y-%m}", f"{table.index[-1]:%Y-%m}")
     written = [] if args.no_charts else charts.simulation_charts(
         result, tables["fund_ahead.csv"], tables["overtaking.csv"], folder / "charts",
         charts.subtitle(result, args.variant, history, args.deterministic))
@@ -211,16 +242,15 @@ SENSITIVITY = (  # label, variant, parameter overrides
 
 def _sensitivity_rows(components: pd.DataFrame, parameters: simulation.Parameters, label: str,
                       variant: str, workers: int
-                      ) -> tuple[list[dict], tuple[str, str], float]:
+                      ) -> tuple[list[dict], float]:
     """The share of the paths in which the fund is ahead after the last year (net if paid out)
-    in one variant, the months of history drawn from, and the peak memory of a worker."""
-    table, used, result = _run(components, parameters, variant, workers)
+    in one variant, and the peak memory of a worker."""
+    _, used, result = _run(components, parameters, variant, workers)
     lead = simulation.lead_table(result)
     last = lead[(lead.year == used.years) & (lead.measure == "net")]
     rows = [{"variant": label, "block_months": used.block_months, "ral": row.ral,
              "etf": row.etf, "fund_ahead": row.fund_ahead} for row in last.itertuples()]
-    history = (f"{table.index[0]:%Y-%m}", f"{table.index[-1]:%Y-%m}")
-    return rows, history, result.worker_peak_memory
+    return rows, result.worker_peak_memory
 
 
 def sensitivity_command(args: argparse.Namespace) -> int:
@@ -232,20 +262,29 @@ def sensitivity_command(args: argparse.Namespace) -> int:
     started = time.perf_counter()
     parameters, workers = _settings(args)
     components = _history(args, parameters, root)
+    # The parameters are those of the base run; every other run changes what `runs` says. Built
+    # before the runs, so that settings that cannot be written stop the command at once.
+    settings = run_settings({"runs": [{"label": label, "variant": variant, **overrides}
+                                      for label, variant, overrides in SENSITIVITY]},
+                            parameters, workers, components)
+    folder = (args.output / "sensitivity"
+              / f"paths{parameters.paths}-batch{parameters.batch_paths}-seed{parameters.seed}"
+                f"-{run_tag(settings)}")
     rows, worker_peak = [], 0.0
     for label, variant, overrides in SENSITIVITY:
         # One variant at a time, so that its year-end arrays are freed before the next one.
-        variant_rows, history, peak = _sensitivity_rows(
+        variant_rows, peak = _sensitivity_rows(
             components, replace(parameters, **overrides), label, variant, workers)
         rows += variant_rows
         worker_peak = max(worker_peak, peak)
         print(f"{label}: done")
     frame = pd.DataFrame(rows)
-    folder = (args.output / "sensitivity"
-              / f"paths{parameters.paths}-batch{parameters.batch_paths}-seed{parameters.seed}")
+    output.write_json(settings, folder / "settings.json")
     path = output.write_csv(frame, folder / "sensitivity.csv", index=False)
     text = (f"{parameters.paths:,} paths of {parameters.years} years for every variant, drawn "
-            f"from {history[0]}..{history[1]}; seed {parameters.seed}.")
+            f"from {'..'.join(_months(components))}; seed {parameters.seed}. "
+            f"{charts.costs_text(parameters)} The whole TER of the fund: "
+            f"{output.percent(parameters.fund_ter_management_cost)}% and no fee.")
     chart = None if args.no_charts else charts.sensitivity(frame, folder / "12_sensitivity.png",
                                                             text)
     print(f"\nshare of the paths in which the fund is ahead after {parameters.years} years "

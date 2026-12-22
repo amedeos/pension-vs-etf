@@ -22,6 +22,11 @@ def format_number(value: float) -> str:
     return np.format_float_positional(value, unique=True, trim="-")
 
 
+def percent(value: float) -> str:
+    """A fraction as a percentage in plain decimal notation, without the sign: 0.0015 is 0.15."""
+    return format_number(round(100 * value, 6))
+
+
 def json_text(value, level: int = 0) -> str:
     """JSON indented by two spaces, as `json.dumps(value, indent=2)`, with every float in plain
     decimal notation. Refuses NaN and infinity, which JSON cannot hold."""
