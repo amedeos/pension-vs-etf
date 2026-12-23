@@ -25,6 +25,7 @@ uv run pension-vs-etf bonds               # bond ladder indexes in output/bonds/
 uv run pension-vs-etf history             # monthly history of the composition
 uv run pension-vs-etf simulate            # Monte Carlo simulation (`--help` for the options)
 uv run pension-vs-etf sensitivity         # the simulation with other assumptions
+uv run pension-vs-etf export              # the results in one JSON file for a web page
 ```
 
 ## Code map
@@ -47,8 +48,10 @@ uv run pension-vs-etf sensitivity         # the simulation with other assumption
   Windows, never fork) can run it.
 - `src/pension_vs_etf/charts.py`: the numbered charts of a simulation (01-09), of the history
   (10-11) and of the sensitivity runs (12), with matplotlib only.
-- `src/pension_vs_etf/output.py`: `write_csv`, which every CSV goes through, so that numbers
-  never use an exponent.
+- `src/pension_vs_etf/export.py`: the results as one JSON document for a web page, aggregates
+  only (rule 2): shares of the paths on a grid of contributions to the ETF, percentiles, means.
+- `src/pension_vs_etf/output.py`: `write_csv` and `write_json`, which every file goes through, so
+  that numbers never use an exponent.
 - `src/pension_vs_etf/cli.py`: the `pension-vs-etf` command, one sub-command per task.
 - `config/series.csv`: hand-maintained list of the series the models use, with their path in
   the archive, their source and their use (`open` or `personal`).

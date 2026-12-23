@@ -102,6 +102,7 @@ uv run pension-vs-etf simulate            # Monte Carlo simulation in output/sim
 uv run pension-vs-etf simulate --variant credit-as-government --block 24 --paths 20000
 uv run pension-vs-etf simulate --paths 1000000 --workers 6   # one million paths on six cores
 uv run pension-vs-etf sensitivity --paths 100000   # the same with other assumptions
+uv run pension-vs-etf export --paths 1000000       # the results in one JSON for a web page
 uv run pytest                             # offline tests
 uv run ruff check .                       # lint (line length 100)
 ```
@@ -118,7 +119,8 @@ src/pension_vs_etf/
   contributions.py         yearly cash flows of both plans at the same net cost
   simulation.py            the Monte Carlo simulation and its tables
   charts.py                the charts of a simulation, of the history and of the sensitivity
-  output.py                CSV files with numbers in plain decimal notation
+  export.py                the results as one JSON document for an interactive web page
+  output.py                CSV and JSON files with numbers in plain decimal notation
   cli.py                   the `pension-vs-etf` command
 tests/                     offline tests on invented values
 results/                   published results, each one committed on purpose
@@ -200,7 +202,14 @@ Limits: credit, high yield, emerging market debt and inflation-linked bonds (21.
 data of their own; their proxies are rough and too mild in a crisis such as 2008. The variant
 `--variant credit-as-government` replaces them with the euro government ladder, taxed as
 government bonds, to measure how much they matter. The history starts in 2001 because MSCI Europe and North America in local
-currency start at the end of 2000.
+currency start at the end of 2000. The composition is that of the call's traditional mandates
+("Bilanciato azionario attivo", up to three of about 180 million euros each). The call also offers
+one "Bilanciato Multicomparto" mandate, with about 110 million euros of the Dinamico in listed
+stand-ins for private markets (hedged MSCI World, infrastructure, high yield, cash), and the fund
+holds some alternative funds directly: neither is modelled. The call lets the board change the
+terms of the mandates when they are signed. The mandates in force were extended to 31 March 2027
+(Documento sulla politica di investimento, 17 November 2026), so this is a possible composition,
+not one in force.
 
 ## Accumulation simulation
 
@@ -284,6 +293,27 @@ out, to `output/sensitivity/paths<paths>-batch<batch>-seed<seed>-<tag>/sensitivi
 the settings in `settings.json` beside it, and charts it for three RALs
 (`12_sensitivity.png`). Options: `--paths`, `--batch`, `--workers`, `--seed` and
 `--no-charts`.
+
+`pension-vs-etf export` runs the same five simulations and writes their results to
+`output/export/paths<paths>-batch<batch>-seed<seed>-<tag>/results.json`, for an interactive web
+page. The fund receives the same amount at every RAL, and the value of an ETF is proportional to
+its contribution, so the file holds the fund and 1 euro a year in each ETF: a page can compute
+any RAL and any employer's share from it, not only those of the table, as long as 300 to 5,300
+euros a year go into the ETF: the shares of the paths stop there. Parameters outside that range
+are refused. It holds:
+
+| Key | What it holds |
+| --- | --- |
+| `settings` | the parameters of the runs and the first and last month of the history |
+| `components` | the weights of the composition, and which components are taxed as government bonds or built as proxies |
+| `flows` | the yearly flows of every RAL of the table |
+| `fund_ahead` | by ETF, measure (gross, net) and year: the share of the paths in which the fund is ahead of an ETF that receives each of `etf_contributions` a year (300 to 5,300 euros, every 50) |
+| `percentiles_net_real` | the percentiles listed in `settings`, by year, net if paid out, in euros of today |
+| `means_nominal` | market gains, yearly tax or stamp duty, tax when paid out and net value after 30 years, on average |
+| `sensitivity_last_year_net` | the shares of `fund_ahead` after 30 years, net, in every variant |
+
+It holds aggregates of the simulated paths only, never monthly or yearly returns, index levels or
+quota values. Options: `--paths`, `--batch`, `--workers` and `--seed`.
 
 Limits: 26 years of history are resampled, so the future is assumed to look like 2001-2026; the
 rough proxies above; a fixed RAL and contribution; no tax brackets other than the national ones.
