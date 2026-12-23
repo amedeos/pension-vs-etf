@@ -200,3 +200,20 @@ def history(components: pd.DataFrame, credit_as_government: bool = False) -> pd.
         "acwi": components["acwi"],
         "inflation": components["inflation"],
     })
+
+
+def whole_periods(index: pd.DatetimeIndex, years: int = 5) -> list[tuple[int, int]]:
+    """The first and last year of every period of `years` calendar years in a monthly history,
+    from its first whole year on. Empty when less than a period would be left without one."""
+    start = index[0].year + (index[0].month > 1)
+    end = index[-1].year - (index[-1].month < 12)
+    if len(index) < 2 * 12 * years:
+        return []
+    return [(first, first + years - 1) for first in range(start, end - years + 2, years)]
+
+
+def without_years(components: pd.DataFrame, first: int, last: int) -> pd.DataFrame:
+    """The history without the calendar years from `first` to `last`. The months before and
+    after them become neighbours, so a few blocks of the bootstrap join the two."""
+    years = components.index.year
+    return components[(years < first) | (years > last)]

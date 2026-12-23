@@ -47,7 +47,8 @@ uv run pension-vs-etf export              # the results in one JSON file for a w
   function of plain arguments, so that worker processes (started with forkserver, or spawn on
   Windows, never fork) can run it.
 - `src/pension_vs_etf/charts.py`: the numbered charts of a simulation (01-09), of the history
-  (10-11) and of the sensitivity runs (12), with matplotlib only.
+  (10-11) and of the sensitivity runs (12, and 13 for the periods of the history), with
+  matplotlib only.
 - `src/pension_vs_etf/export.py`: the results as one JSON document for a web page, aggregates
   only (rule 2): shares of the paths on a grid of contributions to the ETF, percentiles, means.
 - `src/pension_vs_etf/output.py`: `write_csv` and `write_json`, which every file goes through, so

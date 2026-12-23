@@ -466,7 +466,8 @@ def history_charts(table: pd.DataFrame, folder: Path) -> list[Path]:
 
 
 def sensitivity(frame: pd.DataFrame, path: Path, text: str,
-                rals: tuple[float, ...] = (30_000.0, 40_000.0, 60_000.0)) -> Path:
+                rals: tuple[float, ...] = (30_000.0, 40_000.0, 60_000.0),
+                title: str = "How much do the assumptions matter?") -> Path:
     """For a few RALs, the share of the paths in which the fund is ahead after the last year
     (net if paid out) in every variant: a dot for each ETF, dashed lines at the base run (the
     first variant)."""
@@ -499,5 +500,4 @@ def sensitivity(frame: pd.DataFrame, path: Path, text: str,
             axis.set_xlabel("paths in which Fon.Te. is ahead (%)")
         figure.legend(*axes[0][0].get_legend_handles_labels(), loc="outside right center",
                       fontsize=9, title="dashed: the base run")
-        return _save(figure, path, "How much do the assumptions matter? Fund ahead at the end, "
-                     "net if paid out", text)
+        return _save(figure, path, f"{title} Fund ahead at the end, net if paid out", text)

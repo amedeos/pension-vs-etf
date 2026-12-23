@@ -123,3 +123,23 @@ def test_bad_histories_are_refused(tmp_path):
     del specs["msci_emerging_markets_netr_usd"]
     with pytest.raises(ValueError, match="msci_emerging_markets_netr_usd"):
         composition.component_returns(specs, root, "2001-01", "2001-12")
+
+
+@pytest.mark.parametrize(("start", "end", "expected"), [
+    # The last year is not whole, so its months are never left out.
+    ("2001-01", "2026-11", [(2001, 2005), (2006, 2010), (2011, 2015), (2016, 2020), (2021, 2025)]),
+    # Neither is the first one here, and 2011 alone is not a whole period.
+    ("2000-07", "2011-12", [(2001, 2005), (2006, 2010)]),
+    ("2001-01", "2010-12", [(2001, 2005), (2006, 2010)]),
+    ("2001-01", "2010-11", []),
+    ("2001-01", "2002-02", [])])
+def test_the_whole_periods_of_a_history(start, end, expected):
+    assert composition.whole_periods(composition.month_ends(start, end)[1:]) == expected
+
+
+def test_a_history_without_some_years_keeps_every_other_month():
+    index = composition.month_ends("2001-01", "2011-03")[1:]
+    components = pd.DataFrame({"world": range(len(index))}, index=index)
+    kept = composition.without_years(components, 2006, 2010)
+    assert kept["world"].tolist() == [*range(60), 120, 121, 122]
+    assert composition.without_years(components, 2001, 2005)["world"].tolist() == [*range(60, 123)]

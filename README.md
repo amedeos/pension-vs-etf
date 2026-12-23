@@ -291,10 +291,12 @@ batches: the base run, blocks of 6 and of 24 months, credit as government bonds,
 TER. It writes the share of the paths in which the fund is ahead after 30 years, net if paid
 out, to `output/sensitivity/paths<paths>-batch<batch>-seed<seed>-<tag>/sensitivity.csv`, with
 the settings in `settings.json` beside it, and charts it for three RALs
-(`12_sensitivity.png`). Options: `--paths`, `--batch`, `--workers`, `--seed` and
-`--no-charts`.
+(`12_sensitivity.png`). Then it runs the base simulation again without five years of the history
+at a time (2001-2005, 2006-2010 and so on; the months of a last year that is not whole always
+stay) and writes the same table to `history_periods.csv`, charted in `13_history_periods.png`.
+Options: `--paths`, `--batch`, `--workers`, `--seed` and `--no-charts`.
 
-`pension-vs-etf export` runs the same five simulations and writes their results to
+`pension-vs-etf export` runs the first five of these simulations and writes their results to
 `output/export/paths<paths>-batch<batch>-seed<seed>-<tag>/results.json`, for an interactive web
 page. The fund receives the same amount at every RAL, and the value of an ETF is proportional to
 its contribution, so the file holds the fund and 1 euro a year in each ETF: a page can compute
@@ -315,8 +317,15 @@ are refused. It holds:
 It holds aggregates of the simulated paths only, never monthly or yearly returns, index levels or
 quota values. Options: `--paths`, `--batch`, `--workers` and `--seed`.
 
-Limits: 26 years of history are resampled, so the future is assumed to look like 2001-2026; the
-rough proxies above; a fixed RAL and contribution; no tax brackets other than the national ones.
+Why blocks of 12 months: the gap between the ETF and the fund tends to last, and shorter blocks
+break it, which favours the fund. At a RAL of 30,000 euros the fund is ahead of MSCI World after
+30 years, net, in 66.6% of the paths with blocks of 6 months, 64.3% with 12 and 61.6% with 24.
+
+Limits: 26 years of history are resampled, so the future is assumed to look like 2001-2026. This
+matters far more than the length of the blocks: at a RAL of 30,000 euros the same share is 24.9%
+without 2001-2005 and 87.6% without 2021-2025 (72.0% and 99.0% at 60,000 euros). The other
+limits: the rough proxies above; a fixed RAL and contribution; no tax brackets other than the
+national ones.
 
 ## Plan
 
