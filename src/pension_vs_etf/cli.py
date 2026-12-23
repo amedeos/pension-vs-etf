@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from pension_vs_etf import archive, bonds, charts, composition, output, simulation
+from pension_vs_etf import archive, bonds, charts, composition, export, output, simulation
 
 
 def _archive_root(args: argparse.Namespace) -> Path | None:
@@ -253,6 +253,18 @@ def _sensitivity_rows(components: pd.DataFrame, parameters: simulation.Parameter
     return rows, result.worker_peak_memory
 
 
+def _sensitivity_settings(parameters: simulation.Parameters, workers: int,
+                          components: pd.DataFrame) -> tuple[dict, str]:
+    """The settings of a command that runs every variant, and the name of its folder. The
+    parameters are those of the base run; every other run changes what `runs` says. Build them
+    before the runs, so that settings that cannot be written stop the command at once."""
+    settings = run_settings({"runs": [{"label": label, "variant": variant, **overrides}
+                                      for label, variant, overrides in SENSITIVITY]},
+                            parameters, workers, components)
+    return settings, (f"paths{parameters.paths}-batch{parameters.batch_paths}"
+                      f"-seed{parameters.seed}-{run_tag(settings)}")
+
+
 def sensitivity_command(args: argparse.Namespace) -> int:
     """Run the base simulation and its variants; write and chart the share of the paths in which
     the fund is ahead after the last year, net if paid out."""
@@ -262,14 +274,8 @@ def sensitivity_command(args: argparse.Namespace) -> int:
     started = time.perf_counter()
     parameters, workers = _settings(args)
     components = _history(args, parameters, root)
-    # The parameters are those of the base run; every other run changes what `runs` says. Built
-    # before the runs, so that settings that cannot be written stop the command at once.
-    settings = run_settings({"runs": [{"label": label, "variant": variant, **overrides}
-                                      for label, variant, overrides in SENSITIVITY]},
-                            parameters, workers, components)
-    folder = (args.output / "sensitivity"
-              / f"paths{parameters.paths}-batch{parameters.batch_paths}-seed{parameters.seed}"
-                f"-{run_tag(settings)}")
+    settings, name = _sensitivity_settings(parameters, workers, components)
+    folder = args.output / "sensitivity" / name
     rows, worker_peak = [], 0.0
     for label, variant, overrides in SENSITIVITY:
         # One variant at a time, so that its year-end arrays are freed before the next one.
@@ -294,6 +300,36 @@ def sensitivity_command(args: argparse.Namespace) -> int:
     if chart:
         print(f"chart: {chart}")
     print(f"\n{time.perf_counter() - started:.1f} s{_memory(workers, worker_peak)}")
+    return 0
+
+
+def export_command(args: argparse.Namespace) -> int:
+    """Run the base simulation and its variants and write their aggregates to one JSON file,
+    for an interactive web page."""
+    root = _archive_root(args)
+    if root is None:
+        return 2
+    started = time.perf_counter()
+    parameters, workers = _settings(args)
+    export.check_grid(parameters)
+    components = _history(args, parameters, root)
+    settings, name = _sensitivity_settings(parameters, workers, components)
+    document = {"settings": {key: value for key, value in settings.items() if key != "workers"}}
+    sensitivity, worker_peak = [], 0.0
+    for label, variant, overrides in SENSITIVITY:
+        # One variant at a time, so that its year-end arrays are freed before the next one.
+        result = _run(components, replace(parameters, **overrides), variant, workers)[2]
+        if label == "base":
+            document.update(export.document(result))
+        sensitivity.append({"label": label, "fund_ahead": export.last_year(result)})
+        worker_peak = max(worker_peak, result.worker_peak_memory)
+        del result
+        print(f"{label}: done")
+    document["sensitivity_last_year_net"] = sensitivity
+    path = output.write_json(document, args.output / "export" / name / "results.json",
+                             flat_lists=True)
+    print(f"\nresults for a web page -> {path} ({path.stat().st_size / 1000:.0f} kB)")
+    print(f"{time.perf_counter() - started:.1f} s{_memory(workers, worker_peak)}")
     return 0
 
 
@@ -323,15 +359,19 @@ def build_parser() -> argparse.ArgumentParser:
             ("sensitivity", sensitivity_command, "the simulation with other assumptions (blocks "
                                                  "of 6 and 24 months, credit as government "
                                                  "bonds, the whole TER), written to "
-                                                 "OUTPUT/sensitivity")):
+                                                 "OUTPUT/sensitivity"),
+            ("export", export_command, "the aggregates of the simulation and of its variants "
+                                       "in one JSON file for a web page, written to "
+                                       "OUTPUT/export")):
         sub = commands.add_parser(command, help=text)
         sub.add_argument("--output", type=Path, default=Path("output"),
                          help="folder for the results (default: output, ignored by git)")
         sub.add_argument("--parameters", type=Path, default=simulation.DEFAULT_PARAMETERS,
                          help=f"the parameters (default: {simulation.DEFAULT_PARAMETERS})")
-        sub.add_argument("--no-charts", action="store_true", help="skip the PNG charts")
+        if command != "export":
+            sub.add_argument("--no-charts", action="store_true", help="skip the PNG charts")
         sub.set_defaults(func=function)
-        if command in ("simulate", "sensitivity"):
+        if command in ("simulate", "sensitivity", "export"):
             sub.add_argument("--paths", type=int, help="number of paths")
             sub.add_argument("--batch", type=int, help="paths per batch (memory per core)")
             sub.add_argument("--workers", type=int,

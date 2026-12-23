@@ -27,16 +27,19 @@ def percent(value: float) -> str:
     return format_number(round(100 * value, 6))
 
 
-def json_text(value, level: int = 0) -> str:
+def json_text(value, level: int = 0, flat_lists: bool = False) -> str:
     """JSON indented by two spaces, as `json.dumps(value, indent=2)`, with every float in plain
-    decimal notation. Refuses NaN and infinity, which JSON cannot hold."""
+    decimal notation; with `flat_lists`, a list of numbers takes one line. Refuses NaN and
+    infinity, which JSON cannot hold."""
     inner, outer = "  " * (level + 1), "  " * level
     if isinstance(value, dict) and value:
-        items = [f"{inner}{json.dumps(str(key))}: {json_text(item, level + 1)}"
+        items = [f"{inner}{json.dumps(str(key))}: {json_text(item, level + 1, flat_lists)}"
                  for key, item in value.items()]
         return "{\n" + ",\n".join(items) + f"\n{outer}}}"
     if isinstance(value, (list, tuple)) and value:
-        items = [f"{inner}{json_text(item, level + 1)}" for item in value]
+        if flat_lists and all(isinstance(item, (int, float)) for item in value):
+            return "[" + ", ".join(json_text(item) for item in value) + "]"
+        items = [f"{inner}{json_text(item, level + 1, flat_lists)}" for item in value]
         return "[\n" + ",\n".join(items) + f"\n{outer}]"
     if isinstance(value, float):
         if not math.isfinite(value):
@@ -45,10 +48,10 @@ def json_text(value, level: int = 0) -> str:
     return json.dumps(value, allow_nan=False)
 
 
-def write_json(value, path: Path) -> Path:
-    """Write JSON with every float in plain decimal notation."""
+def write_json(value, path: Path, flat_lists: bool = False) -> Path:
+    """Write JSON with every float in plain decimal notation (see `json_text`)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json_text(value) + "\n")
+    path.write_text(json_text(value, flat_lists=flat_lists) + "\n")
     return path
 
 
