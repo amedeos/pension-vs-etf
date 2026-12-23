@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pension_vs_etf import cli, simulation
+from pension_vs_etf import cli, composition, simulation
 from tests.fakes import invented_archive
 from tests.test_output import EXPONENT
 
@@ -410,6 +410,9 @@ def test_the_commands_run_on_an_invented_archive(tmp_path, capsys):
     assert set(frame.loc[frame.variant == "blocks of 24 months", "block_months"]) == {24}
     assert len(frame) == len(cli.SENSITIVITY) * 2 * len(simulation.load_parameters(parameters).ral)
     assert (folder / "12_sensitivity.png").exists()
+    # Fourteen months of history: no five years to leave out.
+    assert settings["without_years"] == []
+    assert not (folder / "history_periods.csv").exists()
     base = pd.read_csv(deterministic / "flows.csv")
     assert len(base) == len(frame["ral"].unique())
     for path in output.rglob("*.csv"):
@@ -424,3 +427,49 @@ def test_the_commands_run_on_an_invented_archive(tmp_path, capsys):
     assert cli.main([*common, "simulate", "--parameters", str(parameters), "--output",
                      str(output), "--workers", "0"]) == 2
     assert "workers must be at least 1" in capsys.readouterr().err
+
+
+def test_the_sensitivity_command_leaves_out_five_years_at_a_time(tmp_path, monkeypatch, capsys):
+    root, config = invented_archive(tmp_path, end="2011-04-29")
+    parameters = tmp_path / "parameters.toml"
+    parameters.write_text(REPOSITORY_PARAMETERS.read_text()
+                          .replace('end = "2026-11"', 'end = "2011-03"'))
+    drawn = []
+    run = simulation.run
+    monkeypatch.setattr(simulation, "run", lambda history, *args, **options: (
+        drawn.append(history.index), run(history, *args, **options))[1])
+    output = tmp_path / "output"
+    assert cli.main(["--data-dir", str(root), "--config", str(config), "sensitivity",
+                     "--parameters", str(parameters), "--output", str(output), "--paths", "20",
+                     "--workers", "1"]) == 0
+    folder = only_folder(output / "sensitivity", "paths20-batch10000-seed20261218")
+    assert json.loads((folder / "settings.json").read_text())["without_years"] == [
+        [2001, 2005], [2006, 2010]]
+    frame = pd.read_csv(folder / "history_periods.csv")
+    assert list(dict.fromkeys(frame["variant"])) == [
+        "base", "without 2001-2005", "without 2006-2010"]
+    assert set(frame["block_months"]) == {12}
+    assert (folder / "13_history_periods.png").exists()
+    # Every variant draws from the 123 months; the last two runs lack 60 months each.
+    assert [len(index) for index in drawn] == [123] * len(cli.SENSITIVITY) + [63, 63]
+    assert not {2001, 2005} & set(drawn[-2].year) and not {2006, 2010} & set(drawn[-1].year)
+    assert "without five years of the history" in capsys.readouterr().out
+
+
+def test_the_variants_are_saved_before_the_periods_of_the_history(tmp_path, monkeypatch):
+    root, config = invented_archive(tmp_path, end="2011-04-29")
+    parameters = tmp_path / "parameters.toml"
+    parameters.write_text(REPOSITORY_PARAMETERS.read_text()
+                          .replace('end = "2026-11"', 'end = "2011-03"'))
+
+    def stopped(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(composition, "without_years", stopped)
+    output = tmp_path / "output"
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["--data-dir", str(root), "--config", str(config), "sensitivity", "--parameters",
+                  str(parameters), "--output", str(output), "--paths", "20", "--workers", "1"])
+    folder = only_folder(output / "sensitivity", "paths20-batch10000-seed20261218")
+    assert sorted(path.name for path in folder.iterdir()) == [
+        "12_sensitivity.png", "sensitivity.csv", "settings.json"]

@@ -254,27 +254,37 @@ def _sensitivity_rows(components: pd.DataFrame, parameters: simulation.Parameter
 
 
 def _sensitivity_settings(parameters: simulation.Parameters, workers: int,
-                          components: pd.DataFrame) -> tuple[dict, str]:
+                          components: pd.DataFrame, **other_runs) -> tuple[dict, str]:
     """The settings of a command that runs every variant, and the name of its folder. The
-    parameters are those of the base run; every other run changes what `runs` says. Build them
-    before the runs, so that settings that cannot be written stop the command at once."""
+    parameters are those of the base run; every other run changes what `runs` and `other_runs`
+    say. Build them before the runs, so that settings that cannot be written stop the command at
+    once."""
     settings = run_settings({"runs": [{"label": label, "variant": variant, **overrides}
-                                      for label, variant, overrides in SENSITIVITY]},
+                                      for label, variant, overrides in SENSITIVITY],
+                             **other_runs},
                             parameters, workers, components)
     return settings, (f"paths{parameters.paths}-batch{parameters.batch_paths}"
                       f"-seed{parameters.seed}-{run_tag(settings)}")
 
 
+def _by_variant(frame: pd.DataFrame) -> str:
+    return (100 * frame.pivot_table(index=["ral", "etf"], columns="variant", values="fund_ahead",
+                                    sort=False)).round(1).to_string()
+
+
 def sensitivity_command(args: argparse.Namespace) -> int:
-    """Run the base simulation and its variants; write and chart the share of the paths in which
-    the fund is ahead after the last year, net if paid out."""
+    """Run the base simulation, its variants and the base run without five years of the history
+    at a time; write and chart the share of the paths in which the fund is ahead after the last
+    year, net if paid out."""
     root = _archive_root(args)
     if root is None:
         return 2
     started = time.perf_counter()
     parameters, workers = _settings(args)
     components = _history(args, parameters, root)
-    settings, name = _sensitivity_settings(parameters, workers, components)
+    periods = composition.whole_periods(components.index)
+    settings, name = _sensitivity_settings(parameters, workers, components,
+                                           without_years=[list(period) for period in periods])
     folder = args.output / "sensitivity" / name
     rows, worker_peak = [], 0.0
     for label, variant, overrides in SENSITIVITY:
@@ -289,15 +299,35 @@ def sensitivity_command(args: argparse.Namespace) -> int:
     path = output.write_csv(frame, folder / "sensitivity.csv", index=False)
     text = (f"{parameters.paths:,} paths of {parameters.years} years for every variant, drawn "
             f"from {'..'.join(_months(components))}; seed {parameters.seed}. "
-            f"{charts.costs_text(parameters)} The whole TER of the fund: "
-            f"{output.percent(parameters.fund_ter_management_cost)}% and no fee.")
-    chart = None if args.no_charts else charts.sensitivity(frame, folder / "12_sensitivity.png",
-                                                            text)
+            f"{charts.costs_text(parameters)}")
+    whole_ter = (f" The whole TER of the fund: "
+                 f"{output.percent(parameters.fund_ter_management_cost)}% and no fee.")
+    written = [] if args.no_charts else [
+        charts.sensitivity(frame, folder / "12_sensitivity.png", text + whole_ter)]
     print(f"\nshare of the paths in which the fund is ahead after {parameters.years} years "
           f"(net if paid out) -> {path}")
-    print((100 * frame.pivot_table(index=["ral", "etf"], columns="variant", values="fund_ahead",
-                                   sort=False)).round(1).to_string())
-    if chart:
+    print(_by_variant(frame))
+    if periods:
+        print()
+        # The base run comes first: the chart draws its dashed lines there.
+        period_rows = [row for row in rows if row["variant"] == "base"]
+        for first, last in periods:
+            label = f"without {first}-{last}"
+            shorter = composition.without_years(components, first, last)
+            variant_rows, peak = _sensitivity_rows(shorter, parameters, label, "base", workers)
+            period_rows += variant_rows
+            worker_peak = max(worker_peak, peak)
+            print(f"{label}: done")
+        frame = pd.DataFrame(period_rows)
+        path = output.write_csv(frame, folder / "history_periods.csv", index=False)
+        if not args.no_charts:
+            written.append(charts.sensitivity(
+                frame, folder / "13_history_periods.png",
+                f"The base run, drawn from a history without five years at a time. {text}",
+                title="How much does the history matter?"))
+        print(f"\nthe same, without five years of the history -> {path}")
+        print(_by_variant(frame))
+    for chart in written:
         print(f"chart: {chart}")
     print(f"\n{time.perf_counter() - started:.1f} s{_memory(workers, worker_peak)}")
     return 0
@@ -358,7 +388,8 @@ def build_parser() -> argparse.ArgumentParser:
                                            "written to OUTPUT/simulation"),
             ("sensitivity", sensitivity_command, "the simulation with other assumptions (blocks "
                                                  "of 6 and 24 months, credit as government "
-                                                 "bonds, the whole TER), written to "
+                                                 "bonds, the whole TER) and without five "
+                                                 "years of the history at a time, written to "
                                                  "OUTPUT/sensitivity"),
             ("export", export_command, "the aggregates of the simulation and of its variants "
                                        "in one JSON file for a web page, written to "
